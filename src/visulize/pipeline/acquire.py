@@ -19,6 +19,7 @@ def download_video(source: str, output_dir: Path) -> dict:
     if is_url:
         cmd = [
             "yt-dlp",
+            "--format", "bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b",
             "--write-subs", "--write-auto-subs", "--sub-lang", "en",
             "--write-info-json", "--write-thumbnail",
             "--merge-output-format", "mp4",

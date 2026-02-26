@@ -27,9 +27,14 @@ class TestBuildSections:
         sections = build_sections(scenes, transcript, min_section_sec=10.0)
         assert len(sections) == 2
 
-    def test_empty_scenes_returns_empty(self):
+    def test_empty_scenes_falls_back_to_transcript_chunking(self):
         transcript = {"segments": [{"start": 0.0, "end": 60.0, "text": "All content"}]}
         sections = build_sections([], transcript)
+        assert len(sections) >= 1
+        assert sections[0]["transcript"] == "All content"
+
+    def test_empty_scenes_and_empty_transcript_returns_empty(self):
+        sections = build_sections([], {"segments": []})
         assert len(sections) == 0
 
 

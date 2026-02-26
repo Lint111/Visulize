@@ -21,7 +21,41 @@ def detect_scenes(video_path: Path, threshold: float = 27.0) -> list[tuple[float
 
 def build_sections(scenes, transcript, min_section_sec=15.0):
     if not scenes:
-        return []
+        # Fallback: chunk by transcript gaps or treat as single section
+        segments = transcript.get("segments", [])
+        if not segments:
+            return []
+        total_start = segments[0]["start"]
+        total_end = segments[-1]["end"]
+        duration = total_end - total_start
+        # Split into ~60s chunks based on transcript segment boundaries
+        chunk_target = 60.0
+        sections = []
+        chunk_start = total_start
+        chunk_text_parts = []
+        for seg in segments:
+            chunk_text_parts.append(seg["text"].strip())
+            if seg["end"] - chunk_start >= chunk_target:
+                sections.append({
+                    "index": len(sections), "start": chunk_start,
+                    "end": seg["end"], "duration": seg["end"] - chunk_start,
+                    "transcript": " ".join(chunk_text_parts),
+                })
+                chunk_start = seg["end"]
+                chunk_text_parts = []
+        # Remaining
+        if chunk_text_parts:
+            sections.append({
+                "index": len(sections), "start": chunk_start,
+                "end": total_end, "duration": total_end - chunk_start,
+                "transcript": " ".join(chunk_text_parts),
+            })
+        for i, s in enumerate(sections):
+            s["index"] = i
+            s["dir_name"] = f"{i:03d}"
+            s["timestamp_range"] = [s["start"], s["end"]]
+        logger.info("No scenes detected — created %d sections from transcript (%ds chunks)", len(sections), chunk_target)
+        return sections
     sections = []
     for i, (start, end) in enumerate(scenes):
         text_chunks = [seg for seg in transcript.get("segments", []) if seg["end"] > start and seg["start"] < end]
