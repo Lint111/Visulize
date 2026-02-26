@@ -26,6 +26,7 @@ class TaskType(StrEnum):
     COMPILE_SUMMARY = "compile_summary"
     EXTRACT_SKILL = "extract_skill"
     ABSTRACT_KNOWLEDGE = "abstract_knowledge"
+    EXTRACT_KNOWLEDGE = "extract_knowledge"
     COMPILE_DOCUMENTS = "compile_documents"
 
 

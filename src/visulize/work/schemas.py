@@ -148,6 +148,52 @@ RESULT_SCHEMAS: dict[str, dict] = {
             }
         ],
     },
+    TaskType.EXTRACT_KNOWLEDGE: {
+        "_description": "Extract both actionable skills AND tool-agnostic principles in one pass.",
+        "_prompt": (
+            "Produce BOTH a structured skill tree AND abstracted principles from the compiled summary. "
+            "The 'skill' section should contain learnable capabilities with techniques. "
+            "The 'abstract' section should contain tool-agnostic principles with evidence. "
+            "Do NOT just describe — extract concrete, actionable knowledge."
+        ),
+        "skill": {
+            "skill_name": "Name of the primary skill taught",
+            "skill_category": "Category",
+            "difficulty": "beginner|intermediate|advanced",
+            "software": ["Tool 1"],
+            "prerequisites": ["Prerequisite 1"],
+            "skill_tree": {
+                "core_skills": [
+                    {
+                        "id": "s1",
+                        "name": "Skill name",
+                        "description": "What this skill covers",
+                        "techniques": ["Technique 1"],
+                        "section_refs": [0, 100],
+                    }
+                ],
+                "optimization_skills": [],
+            },
+            "steps": ["Step 1: action..."],
+            "transferable_concepts": ["Concept 1"],
+        },
+        "abstract": {
+            "core_principles": [
+                {
+                    "name": "Principle name",
+                    "description": "Tool-agnostic description",
+                    "evidence": [{"section_index": 0, "technique": "How it appears"}],
+                    "generalized_applications": ["Application 1"],
+                }
+            ],
+            "design_patterns": [
+                {"name": "Pattern", "description": "When to use", "example": "Example"}
+            ],
+            "optimization_strategies": [
+                {"name": "Strategy", "description": "What it optimizes", "tradeoff": "Tradeoff"}
+            ],
+        },
+    },
     TaskType.COMPILE_DOCUMENTS: {
         "_description": (
             "Final compilation stage. The server generates documents from "

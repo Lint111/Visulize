@@ -97,47 +97,40 @@ class TestEndToEnd:
         r3 = _handle_submit_result(
             compile_t["id"], job.id, {"compiled_summary": "Full summary text"}, store
         )
-        # compile_summary done => extract_skill should spawn
+        # compile_summary done => extract_knowledge should spawn
         assert len(r3["spawned_tasks"]) == 1
 
-        # 7. Complete extract_skill
+        # 7. Complete extract_knowledge (merged skill + abstract)
         tasks4 = _handle_poll_work(job.id, 10, store)
-        extract = [t for t in tasks4 if t["type"] == "extract_skill"][0]
-        _handle_claim_task(extract["id"], job.id, store)
+        extract_k = [t for t in tasks4 if t["type"] == "extract_knowledge"][0]
+        _handle_claim_task(extract_k["id"], job.id, store)
         r4 = _handle_submit_result(
-            extract["id"], job.id, {"skill_name": "Test", "steps": []}, store
+            extract_k["id"], job.id, {
+                "skill": {"skill_name": "Test", "steps": []},
+                "abstract": {"core_principles": [], "design_patterns": [], "optimization_strategies": []},
+            }, store
         )
-        # extract_skill done => abstract_knowledge should spawn
+        # extract_knowledge done => compile_documents should spawn
         assert len(r4["spawned_tasks"]) == 1
 
-        # 8. Complete abstract_knowledge
+        # 8. Complete compile_documents
         tasks5 = _handle_poll_work(job.id, 10, store)
-        abstract = [t for t in tasks5 if t["type"] == "abstract_knowledge"][0]
-        _handle_claim_task(abstract["id"], job.id, store)
-        r5 = _handle_submit_result(
-            abstract["id"], job.id, {"techniques": [], "visual_target": {}}, store
-        )
-        # abstract_knowledge done => compile_documents should spawn
-        assert len(r5["spawned_tasks"]) == 1
-
-        # 9. Complete compile_documents
-        tasks6 = _handle_poll_work(job.id, 10, store)
-        compile_doc = [t for t in tasks6 if t["type"] == "compile_documents"][0]
+        compile_doc = [t for t in tasks5 if t["type"] == "compile_documents"][0]
         _handle_claim_task(compile_doc["id"], job.id, store)
         _handle_submit_result(
             compile_doc["id"], job.id, {"documents": ["knowledge.md", "skill.md"]}, store
         )
 
-        # 10. Export artifacts
+        # 9. Export artifacts
         result = _handle_export_artifacts(job.id, store)
         assert Path(result["files"]["summary"]).name in ("summary.md", "knowledge.md")
         assert Path(result["files"]["skill"]).name == "skill.md"
 
-        # 11. All tasks should be completed
+        # 10. All tasks should be completed
         all_tasks = store.load_tasks(job.id)
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
-        # analyze + summarize + annotate + compile + extract + abstract + compile_documents = 7
-        assert len(all_tasks) == 7
+        # analyze + summarize + annotate + compile + extract_knowledge + compile_documents = 6
+        assert len(all_tasks) == 6
 
 
 class TestStreamingPipeline:

@@ -139,7 +139,10 @@ class Scheduler:
         elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_compile(job_id, tasks))
         elif fresh.type == TaskType.COMPILE_SUMMARY:
-            spawned.extend(self._try_spawn_extract(job_id, tasks))
+            spawned.extend(self._try_spawn_extract_knowledge(job_id, tasks))
+        elif fresh.type == TaskType.EXTRACT_KNOWLEDGE:
+            spawned.extend(self._try_spawn_compile_documents_from_knowledge(job_id, tasks))
+        # Legacy paths for old work_logs
         elif fresh.type == TaskType.EXTRACT_SKILL:
             spawned.extend(self._try_spawn_abstract(job_id, tasks))
         elif fresh.type == TaskType.ABSTRACT_KNOWLEDGE:
@@ -252,6 +255,94 @@ class Scheduler:
             )
             return [task]
         return []
+
+    def _try_spawn_extract_knowledge(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn extract_knowledge (merged skill+abstract) after compile_summary is done."""
+        already_exists = any(
+            t.type in (TaskType.EXTRACT_KNOWLEDGE, TaskType.EXTRACT_SKILL)
+            for t in tasks
+        )
+        if already_exists:
+            return []
+        compile_task = next(
+            (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not compile_task:
+            return []
+
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_with_evidence = []
+        for at in annotate_tasks:
+            sections_with_evidence.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "timestamp_range": at.context.get("summary", {}).get("timestamp_range"),
+                "annotations": at.result,
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+            })
+
+        manifest = self._storage.load_manifest(job_id) or {}
+        task = self._queue.create_task(
+            job_id, TaskType.EXTRACT_KNOWLEDGE,
+            depends_on=[compile_task.id],
+            context={
+                "summary": compile_task.result,
+                "sections": sections_with_evidence,
+                "video_meta": manifest.get("video_meta", {}),
+            },
+        )
+        return [task]
+
+    def _try_spawn_compile_documents_from_knowledge(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn compile_documents from the merged extract_knowledge result."""
+        already_exists = any(t.type == TaskType.COMPILE_DOCUMENTS for t in tasks)
+        if already_exists:
+            return []
+        ek_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not ek_task:
+            return []
+
+        compile_task = next(
+            (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+
+        ek_result = ek_task.result or {}
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_data = []
+        for at in annotate_tasks:
+            sections_data.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+                "annotations": at.result,
+            })
+
+        manifest = self._storage.load_manifest(job_id) or {}
+        task = self._queue.create_task(
+            job_id, TaskType.COMPILE_DOCUMENTS,
+            depends_on=[ek_task.id],
+            context={
+                "abstract": ek_result.get("abstract", {}),
+                "skill": ek_result.get("skill", {}),
+                "summary": compile_task.result if compile_task else {},
+                "sections": sections_data,
+                "video_meta": manifest.get("video_meta", {}),
+            },
+        )
+        return [task]
 
     def _try_spawn_abstract(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn abstract_knowledge after extract_skill is done."""
