@@ -9,6 +9,20 @@ from visulize.storage import Storage
 
 
 class TestScheduler:
+    def _drive_consolidation(self, store, job, queue, scheduler):
+        """Complete the consolidate_topics task if present."""
+        tasks = store.load_tasks(job.id)
+        ct = next((t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS
+                    and t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)), None)
+        if ct is None:
+            return
+        if ct.status == TaskStatus.PENDING:
+            queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={
+            "consolidated_index": {}, "merge_log": [],
+        })
+        scheduler.evaluate(job.id, ct)
+
     def _setup(self, tmp_path, *, with_manifest=False):
         store = Storage(data_dir=tmp_path / "data")
         job = Job.create(source="test.mp4")
@@ -66,7 +80,13 @@ class TestScheduler:
         queue.claim(annotate.id, job.id)
         queue.submit_result(annotate.id, job.id, result={"annotations": []})
         new = scheduler.evaluate(job.id, annotate)
-        assert any(t.type == TaskType.COMPILE_SUMMARY for t in new)
+        # Annotate completion now spawns CONSOLIDATE_TOPICS first
+        assert any(t.type == TaskType.CONSOLIDATE_TOPICS for t in new)
+
+        # Drive consolidation to get COMPILE_SUMMARY
+        self._drive_consolidation(store, job, queue, scheduler)
+        tasks = store.load_tasks(job.id)
+        assert any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
 
     def test_annotate_completion_updates_manifest(self, tmp_path):
         """Completing all annotate tasks should update the manifest with enriched sections."""
@@ -415,8 +435,10 @@ class TestScheduler:
         queue.submit_result(annotate_r1.id, job.id, result={"annotations": []})
         scheduler.evaluate(job.id, annotate_r1)
 
-        # compile_summary should NOT exist yet — r2 is still pending
+        # Neither consolidate_topics nor compile_summary should exist yet — r2 is still pending
         tasks = store.load_tasks(job.id)
+        assert not any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks), \
+            "consolidate_topics spawned prematurely while r2 is still pending"
         assert not any(t.type == TaskType.COMPILE_SUMMARY for t in tasks), \
             "compile_summary spawned prematurely while r2 is still pending"
 
@@ -450,10 +472,16 @@ class TestScheduler:
         queue.submit_result(annotate_r2.id, job.id, result={"annotations": []})
         scheduler.evaluate(job.id, annotate_r2)
 
-        # NOW compile_summary should exist — both refine_scenes complete, all annotates done
+        # NOW consolidate_topics should exist — both refine_scenes complete, all annotates done
+        tasks = store.load_tasks(job.id)
+        assert any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks), \
+            "consolidate_topics should exist after all refine_scenes and annotate_sections complete"
+
+        # Drive consolidation to get compile_summary
+        self._drive_consolidation(store, job, queue, scheduler)
         tasks = store.load_tasks(job.id)
         assert any(t.type == TaskType.COMPILE_SUMMARY for t in tasks), \
-            "compile_summary should exist after all refine_scenes and annotate_sections complete"
+            "compile_summary should exist after consolidate_topics completes"
 
     def test_task_context_includes_result_schema(self, tmp_path):
         """Tasks should include result_schema in their context."""
@@ -714,6 +742,61 @@ class TestTopicIndexIntegration:
         assert new[0].type == TaskType.ANNOTATE_SECTION
         assert "known_topics" in new[0].context
         assert len(new[0].context["known_topics"]) == 2
+
+
+    def test_consolidate_topics_spawns_before_compile_summary(self, tmp_path):
+        """After all annotate_sections complete, CONSOLIDATE_TOPICS should spawn."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        for _ in range(10):
+            tasks = store.load_tasks(job.id)
+            pending = [t for t in tasks if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                       and t.type not in (TaskType.CONSOLIDATE_TOPICS, TaskType.COMPILE_SUMMARY)]
+            if not pending:
+                break
+            for t in pending:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={
+                    "analysis": {"techniques_observed": ["Tech A"]},
+                    "key_techniques": ["Tech B"],
+                    "data": "x",
+                })
+                scheduler.evaluate(job.id, t)
+
+        tasks = store.load_tasks(job.id)
+        assert any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks)
+        assert not any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+
+    def test_compile_summary_spawns_after_consolidation(self, tmp_path):
+        """COMPILE_SUMMARY should spawn only after CONSOLIDATE_TOPICS completes."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        for _ in range(10):
+            tasks = store.load_tasks(job.id)
+            pending = [t for t in tasks if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                       and t.type not in (TaskType.CONSOLIDATE_TOPICS, TaskType.COMPILE_SUMMARY)]
+            if not pending:
+                break
+            for t in pending:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"data": "x"})
+                scheduler.evaluate(job.id, t)
+
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={
+            "consolidated_index": {}, "merge_log": [],
+        })
+        new = scheduler.evaluate(job.id, ct)
+
+        assert any(t.type == TaskType.COMPILE_SUMMARY for t in new)
 
 
 class TestClaimExpiry:

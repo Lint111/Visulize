@@ -88,8 +88,18 @@ class TestEndToEnd:
         annotate = [t for t in tasks2 if t["type"] == "annotate_section"][0]
         _handle_claim_task(annotate["id"], job.id, store)
         r2 = _handle_submit_result(annotate["id"], job.id, {"annotations": []}, store)
-        # All annotate tasks done => compile_summary should spawn
+        # All annotate tasks done => consolidate_topics should spawn
         assert len(r2["spawned_tasks"]) == 1
+
+        # 5b. Complete consolidate_topics
+        tasks2b = _handle_poll_work(job.id, 10, store)["tasks"]
+        consolidate = [t for t in tasks2b if t["type"] == "consolidate_topics"][0]
+        _handle_claim_task(consolidate["id"], job.id, store)
+        r2b = _handle_submit_result(
+            consolidate["id"], job.id, {"consolidated_index": {}, "merge_log": []}, store
+        )
+        # consolidate_topics done => compile_summary should spawn
+        assert len(r2b["spawned_tasks"]) == 1
 
         # 6. Complete compile_summary
         tasks3 = _handle_poll_work(job.id, 10, store)["tasks"]
@@ -130,8 +140,8 @@ class TestEndToEnd:
         # 10. All tasks should be completed
         all_tasks = store.load_tasks(job.id)
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
-        # analyze + summarize + annotate + compile + extract_knowledge + compile_documents = 6
-        assert len(all_tasks) == 6
+        # analyze + summarize + annotate + consolidate_topics + compile + extract_knowledge + compile_documents = 7
+        assert len(all_tasks) == 7
 
 
 class TestStreamingPipeline:

@@ -164,6 +164,8 @@ class Scheduler:
             spawned.extend(self._try_spawn_annotate(job_id, tasks, fresh.section_index))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_compile(job_id, tasks))
+        elif fresh.type == TaskType.CONSOLIDATE_TOPICS:
+            spawned.extend(self._try_spawn_compile_from_consolidation(job_id, tasks))
         elif fresh.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract_knowledge(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_KNOWLEDGE:
@@ -227,7 +229,7 @@ class Scheduler:
         return []
 
     def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
-        """Spawn compile_summary if ALL annotate_section tasks are done."""
+        """Spawn consolidate_topics after ALL annotate_section tasks complete."""
         # Guard: if any refine_scenes tasks exist and aren't all completed,
         # more annotate_sections may still appear.
         refine_tasks = [t for t in tasks if t.type == TaskType.REFINE_SCENES]
@@ -238,8 +240,10 @@ class Scheduler:
         if not annotate_tasks:
             return []
         all_done = all(t.status == TaskStatus.COMPLETED for t in annotate_tasks)
-        already_exists = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
-        if all_done and not already_exists:
+        already_consolidating = any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks)
+        already_compiling = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+
+        if all_done and not already_consolidating and not already_compiling:
             sections_data = []
             for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
                 sections_data.append({
@@ -254,17 +258,80 @@ class Scheduler:
             # sections have been analyzed, summarized, and annotated.
             self._storage.update_manifest_sections(job_id, sections_data)
 
-            topic_idx = self._storage.load_topic_index(job_id)
-            known_topics = topic_idx.to_compact_list() if topic_idx else []
+            topic_idx = self._storage.load_topic_index(job_id) or TopicIndex()
+            section_summaries = []
+            for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
+                ann = at.result or {}
+                section_summaries.append({
+                    "section_index": at.section_index,
+                    "section_title": ann.get("section_title", f"Section {at.section_index}"),
+                    "techniques": ann.get("key_techniques", []),
+                })
 
             dep_ids = [t.id for t in annotate_tasks]
             task = self._queue.create_task(
-                job_id, TaskType.COMPILE_SUMMARY,
+                job_id, TaskType.CONSOLIDATE_TOPICS,
                 depends_on=dep_ids,
-                context={"sections": sections_data, "known_topics": known_topics},
+                context={
+                    "auto_matched_index": topic_idx.to_dict(),
+                    "all_sections": section_summaries,
+                },
             )
             return [task]
         return []
+
+    def _try_spawn_compile_from_consolidation(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn compile_summary after consolidate_topics completes."""
+        already_exists = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+        if already_exists:
+            return []
+
+        ct_task = next(
+            (t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not ct_task:
+            return []
+
+        # Save consolidated index back to storage if provided
+        ct_result = ct_task.result or {}
+        consolidated = ct_result.get("consolidated_index", {})
+        if consolidated:
+            idx = TopicIndex()
+            for canonical, entry in consolidated.items():
+                for variant in entry.get("variants", [canonical]):
+                    idx.add(variant, task_id=ct_task.id, section_index=0)
+                if canonical.lower() in idx._entries:
+                    idx._entries[canonical.lower()]["category"] = entry.get("category")
+            self._storage.save_topic_index(job_id, idx)
+
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_data = []
+        for at in annotate_tasks:
+            sections_data.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+                "annotations": at.result,
+            })
+
+        topic_idx = self._storage.load_topic_index(job_id)
+        known_topics = topic_idx.to_compact_list() if topic_idx else []
+
+        dep_ids = [ct_task.id]
+        task = self._queue.create_task(
+            job_id, TaskType.COMPILE_SUMMARY,
+            depends_on=dep_ids,
+            context={
+                "sections": sections_data,
+                "known_topics": known_topics,
+            },
+        )
+        return [task]
 
     def _try_spawn_extract(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn extract_skill after compile_summary is done."""
