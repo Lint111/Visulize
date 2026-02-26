@@ -1,8 +1,16 @@
-"""Tests for keyframe extraction."""
+"""Tests for keyframe extraction and deduplication."""
 
 from unittest.mock import patch
 from pathlib import Path
-from visulize.pipeline.extract import extract_keyframes
+
+from PIL import Image
+
+from visulize.pipeline.extract import (
+    extract_keyframes,
+    _average_hash,
+    _hamming_distance,
+    deduplicate_frames,
+)
 
 
 class TestExtractKeyframes:
@@ -27,3 +35,99 @@ class TestExtractKeyframes:
         frames = extract_keyframes(Path("video.mp4"), section, output_dir, max_frames=2)
         assert abs(frames[0]["timestamp"] - 13.33) < 0.1
         assert abs(frames[1]["timestamp"] - 26.67) < 0.1
+
+
+class TestAverageHash:
+    def test_identical_images_same_hash(self):
+        img = Image.new("RGB", (64, 64), color=(128, 128, 128))
+        h1 = _average_hash(img)
+        h2 = _average_hash(img)
+        assert h1 == h2
+
+    def test_different_images_different_hash(self):
+        # Use images with spatial variation (solid colors hash identically
+        # because all pixels are either all-above or all-below the average).
+        img1 = Image.new("L", (64, 64), color=0)
+        # Left half white, right half black
+        for y in range(64):
+            for x in range(32):
+                img1.putpixel((x, y), 255)
+        img2 = Image.new("L", (64, 64), color=0)
+        # Top half white, bottom half black
+        for y in range(32):
+            for x in range(64):
+                img2.putpixel((x, y), 255)
+        h1 = _average_hash(img1)
+        h2 = _average_hash(img2)
+        assert h1 != h2
+
+    def test_hash_is_integer(self):
+        img = Image.new("RGB", (32, 32), color=(100, 150, 200))
+        h = _average_hash(img)
+        assert isinstance(h, int)
+
+
+class TestHammingDistance:
+    def test_identical(self):
+        assert _hamming_distance(0, 0) == 0
+        assert _hamming_distance(0xFFFFFFFF, 0xFFFFFFFF) == 0
+
+    def test_one_bit_different(self):
+        assert _hamming_distance(0, 1) == 1
+
+    def test_all_bits_different_64(self):
+        assert _hamming_distance(0, (1 << 64) - 1) == 64
+
+
+class TestDeduplicateFrames:
+    def _make_frame(self, path, color):
+        img = Image.new("RGB", (64, 64), color=color)
+        img.save(path)
+        return str(path)
+
+    def _make_patterned_frame(self, path, pattern):
+        """Create a frame with a spatial pattern that produces a distinct hash."""
+        img = Image.new("L", (64, 64), color=0)
+        if pattern == "left_half":
+            for y in range(64):
+                for x in range(32):
+                    img.putpixel((x, y), 255)
+        elif pattern == "top_half":
+            for y in range(32):
+                for x in range(64):
+                    img.putpixel((x, y), 255)
+        elif pattern == "checkerboard":
+            for y in range(64):
+                for x in range(64):
+                    if (x // 8 + y // 8) % 2 == 0:
+                        img.putpixel((x, y), 255)
+        img.save(path)
+        return str(path)
+
+    def test_identical_frames_detected(self, tmp_path):
+        frames = [
+            {"path": self._make_frame(tmp_path / "f0.png", (100, 100, 100)), "timestamp": 1.0},
+            {"path": self._make_frame(tmp_path / "f1.png", (100, 100, 100)), "timestamp": 2.0},
+            {"path": self._make_frame(tmp_path / "f2.png", (200, 50, 50)), "timestamp": 3.0},
+        ]
+        dupes = deduplicate_frames(frames, threshold=5)
+        assert len(dupes) >= 1
+        assert dupes[0]["index"] == 1
+
+    def test_different_frames_not_flagged(self, tmp_path):
+        frames = [
+            {"path": self._make_patterned_frame(tmp_path / "f0.png", "left_half"), "timestamp": 1.0},
+            {"path": self._make_patterned_frame(tmp_path / "f1.png", "top_half"), "timestamp": 2.0},
+            {"path": self._make_patterned_frame(tmp_path / "f2.png", "checkerboard"), "timestamp": 3.0},
+        ]
+        dupes = deduplicate_frames(frames, threshold=5)
+        assert len(dupes) == 0
+
+    def test_empty_frames(self):
+        assert deduplicate_frames([], threshold=5) == []
+
+    def test_single_frame(self, tmp_path):
+        frames = [
+            {"path": self._make_frame(tmp_path / "f0.png", (100, 100, 100)), "timestamp": 1.0},
+        ]
+        assert deduplicate_frames(frames, threshold=5) == []
