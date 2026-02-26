@@ -72,11 +72,15 @@ def extract_keyframes(video_path, section, output_dir, max_frames=3):
     for i in range(max_frames):
         timestamp = start + interval * (i + 1)
         out_path = output_dir / f"frame_{i:03d}.png"
-        subprocess.run(
-            ["ffmpeg", "-y", "-ss", f"{timestamp:.3f}", "-i", str(video_path),
-             "-frames:v", "1", "-q:v", "2", str(out_path)],
-            capture_output=True, check=True,
-        )
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{timestamp:.3f}", "-i", str(video_path),
+                 "-frames:v", "1", "-q:v", "2", str(out_path)],
+                capture_output=True, check=True, timeout=300,
+            )
+        except subprocess.TimeoutExpired:
+            logger.error("ffmpeg frame extraction timed out after 300s at %.1fs for %s", timestamp, video_path)
+            raise RuntimeError(f"Frame extraction timed out after 300s at {timestamp:.1f}s: {video_path}")
         frames.append({"path": str(out_path), "timestamp": round(timestamp, 2)})
         logger.info("Extracted frame %d at %.1fs -> %s", i, timestamp, out_path)
 
@@ -89,11 +93,15 @@ def extract_keyframes(video_path, section, output_dir, max_frames=3):
         new_ts = (prev_ts + next_ts) / 2.0
         if abs(new_ts - frames[idx]["timestamp"]) > 0.5:
             out_path = output_dir / f"frame_{idx:03d}.png"
-            subprocess.run(
-                ["ffmpeg", "-y", "-ss", f"{new_ts:.3f}", "-i", str(video_path),
-                 "-frames:v", "1", "-q:v", "2", str(out_path)],
-                capture_output=True, check=True,
-            )
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-ss", f"{new_ts:.3f}", "-i", str(video_path),
+                     "-frames:v", "1", "-q:v", "2", str(out_path)],
+                    capture_output=True, check=True, timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                logger.error("ffmpeg frame replace timed out after 300s at %.1fs for %s", new_ts, video_path)
+                raise RuntimeError(f"Frame replace timed out after 300s at {new_ts:.1f}s: {video_path}")
             frames[idx] = {"path": str(out_path), "timestamp": round(new_ts, 2)}
             logger.info("Replaced duplicate frame %d at %.1fs -> %s", idx, new_ts, out_path)
 

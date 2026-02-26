@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from visulize.work.models import Job, Task, Section
+
+logger = logging.getLogger("visulize.storage")
 
 
 def _slugify(text: str, max_len: int = 50) -> str:
@@ -22,6 +27,29 @@ class Storage:
     def __init__(self, data_dir: Path | str):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    # --- Atomic write helper ---
+
+    def _atomic_write(self, path: Path, content: str) -> None:
+        """Write *content* to *path* atomically via temp-file + rename."""
+        tmp_path: str | None = None
+        try:
+            fd = tempfile.NamedTemporaryFile(
+                mode="w", dir=path.parent, suffix=".tmp", delete=False
+            )
+            tmp_path = fd.name
+            with fd:
+                fd.write(content)
+                fd.flush()
+                os.fsync(fd.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
 
     def _resolve_job_dir(self, job_id: str) -> Path | None:
         """Find an existing directory for *job_id* (with optional slug suffix)."""
@@ -63,7 +91,7 @@ class Storage:
 
     def save_job(self, job: Job) -> None:
         job_dir = self.get_job_dir(job.id)
-        (job_dir / "job.json").write_text(json.dumps(job.to_dict(), indent=2))
+        self._atomic_write(job_dir / "job.json", json.dumps(job.to_dict(), indent=2))
 
     def load_job(self, job_id: str) -> Job | None:
         resolved = self._resolve_job_dir(job_id)
@@ -72,13 +100,21 @@ class Storage:
         path = resolved / "job.json"
         if not path.exists():
             return None
-        return Job.from_dict(json.loads(path.read_text()))
+        try:
+            return Job.from_dict(json.loads(path.read_text()))
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
 
     def list_jobs(self) -> list[Job]:
         jobs = []
         for d in self.data_dir.iterdir():
             if d.is_dir() and (d / "job.json").exists():
-                jobs.append(Job.from_dict(json.loads((d / "job.json").read_text())))
+                path = d / "job.json"
+                try:
+                    jobs.append(Job.from_dict(json.loads(path.read_text())))
+                except (json.JSONDecodeError, FileNotFoundError) as exc:
+                    logger.warning("Skipping corrupt job file %s: %s", path, exc)
         return jobs
 
     # --- Tasks ---
@@ -86,7 +122,7 @@ class Storage:
     def save_tasks(self, job_id: str, tasks: list[Task]) -> None:
         job_dir = self.get_job_dir(job_id)
         data = [t.to_dict() for t in tasks]
-        (job_dir / "work_log.json").write_text(json.dumps(data, indent=2))
+        self._atomic_write(job_dir / "work_log.json", json.dumps(data, indent=2))
 
     def load_tasks(self, job_id: str) -> list[Task]:
         resolved = self._resolve_job_dir(job_id)
@@ -95,7 +131,11 @@ class Storage:
         path = resolved / "work_log.json"
         if not path.exists():
             return []
-        return [Task.from_dict(d) for d in json.loads(path.read_text())]
+        try:
+            return [Task.from_dict(d) for d in json.loads(path.read_text())]
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return []
 
     def update_task(self, job_id: str, task: Task) -> None:
         tasks = self.load_tasks(job_id)
@@ -113,7 +153,7 @@ class Storage:
             "video_meta": video_meta,
             "sections": [s.to_dict() for s in sections],
         }
-        (job_dir / "manifest.json").write_text(json.dumps(data, indent=2))
+        self._atomic_write(job_dir / "manifest.json", json.dumps(data, indent=2))
 
     def update_manifest_sections(self, job_id: str, sections: list[dict]) -> None:
         """Replace the manifest's sections with enriched data from the cascade.
@@ -133,7 +173,7 @@ class Storage:
                 self._make_relative(p, job_dir) for p in paths
             ]
         manifest["sections"] = sections
-        (job_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        self._atomic_write(job_dir / "manifest.json", json.dumps(manifest, indent=2))
 
     def _make_relative(self, path_str: str, job_dir: Path) -> str:
         """Convert an absolute path to relative from job_dir if it's inside it."""
@@ -156,13 +196,17 @@ class Storage:
         path = resolved / "manifest.json"
         if not path.exists():
             return None
-        return json.loads(path.read_text())
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
 
     # --- Transcript ---
 
     def save_transcript(self, job_id: str, transcript: dict) -> None:
         job_dir = self.get_job_dir(job_id)
-        (job_dir / "transcript.json").write_text(json.dumps(transcript, indent=2))
+        self._atomic_write(job_dir / "transcript.json", json.dumps(transcript, indent=2))
 
     def load_transcript(self, job_id: str) -> dict | None:
         resolved = self._resolve_job_dir(job_id)
@@ -171,15 +215,19 @@ class Storage:
         path = resolved / "transcript.json"
         if not path.exists():
             return None
-        return json.loads(path.read_text())
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
 
     # --- Topic Index ---
 
     def save_topic_index(self, job_id: str, index) -> None:
         from visulize.topic_index import TopicIndex
         job_dir = self.get_job_dir(job_id)
-        (job_dir / "topic_index.json").write_text(
-            json.dumps(index.to_dict(), indent=2)
+        self._atomic_write(
+            job_dir / "topic_index.json", json.dumps(index.to_dict(), indent=2)
         )
 
     def load_topic_index(self, job_id: str):
@@ -190,4 +238,8 @@ class Storage:
         path = resolved / "topic_index.json"
         if not path.exists():
             return None
-        return TopicIndex.from_dict(json.loads(path.read_text()))
+        try:
+            return TopicIndex.from_dict(json.loads(path.read_text()))
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None

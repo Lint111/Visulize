@@ -27,7 +27,11 @@ def download_video(source: str, output_dir: Path) -> dict:
             source,
         ]
         logger.info("Downloading: %s", source)
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=3600)
+        except subprocess.TimeoutExpired:
+            logger.error("yt-dlp download timed out after 3600s for %s", source)
+            raise RuntimeError(f"Download timed out after 3600s: {source}")
         info_files = list(output_dir.glob("*.info.json"))
         if info_files:
             return json.loads(info_files[0].read_text())
@@ -56,7 +60,11 @@ def download_lowres(source: str, output_dir: Path) -> dict:
         source,
     ]
     logger.info("Downloading low-res for pre-scan: %s", source)
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=3600)
+    except subprocess.TimeoutExpired:
+        logger.error("yt-dlp low-res download timed out after 3600s for %s", source)
+        raise RuntimeError(f"Low-res download timed out after 3600s: {source}")
     info_files = list(output_dir.glob("*.info.json"))
     if info_files:
         return json.loads(info_files[0].read_text())
