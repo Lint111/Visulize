@@ -39,20 +39,59 @@ class Scheduler:
             created.extend([t_analyze, t_summarize])
         return created
 
+    def _spawn_from_refined(self, job_id: str, refine_task: Task) -> list[Task]:
+        """Spawn analyze + summarize pairs from REFINE_SCENES result."""
+        result = refine_task.result or {}
+        sub_sections = result.get("sections", [])
+        if not sub_sections:
+            return []
+
+        chunk_index = refine_task.context.get("chunk_index", refine_task.section_index or 0)
+        created = []
+        for i, sub in enumerate(sub_sections):
+            section_index = chunk_index * 100 + i if len(sub_sections) > 1 else chunk_index
+            t_analyze = self._queue.create_task(
+                job_id, TaskType.ANALYZE_FRAMES,
+                section_index=section_index,
+                depends_on=[refine_task.id],
+                context={
+                    "frame_paths": sub.get("frame_paths", []),
+                    "transcript": sub.get("transcript", ""),
+                    "section_index": section_index,
+                    "timestamp_range": sub.get("timestamp_range", []),
+                },
+            )
+            t_summarize = self._queue.create_task(
+                job_id, TaskType.SUMMARIZE_TRANSCRIPT,
+                section_index=section_index,
+                depends_on=[refine_task.id],
+                context={
+                    "transcript": sub.get("transcript", ""),
+                    "section_index": section_index,
+                    "timestamp_range": sub.get("timestamp_range", []),
+                },
+            )
+            created.extend([t_analyze, t_summarize])
+        return created
+
     def evaluate(self, job_id: str, completed_task: Task) -> list[Task]:
         """Check if completing this task unblocks new downstream tasks."""
         tasks = self._storage.load_tasks(job_id)
+        # Reload completed_task from storage so we have the latest result/status
+        fresh = next((t for t in tasks if t.id == completed_task.id), completed_task)
         spawned = []
 
-        if completed_task.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT):
-            spawned.extend(self._try_spawn_annotate(job_id, tasks, completed_task.section_index))
-        elif completed_task.type == TaskType.ANNOTATE_SECTION:
+        if fresh.type == TaskType.REFINE_SCENES:
+            spawned.extend(self._spawn_from_refined(job_id, fresh))
+        elif fresh.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT):
+            spawned.extend(self._try_spawn_annotate(job_id, tasks, fresh.section_index))
+        elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_compile(job_id, tasks))
-        elif completed_task.type == TaskType.COMPILE_SUMMARY:
+        elif fresh.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract(job_id, tasks))
-        elif completed_task.type == TaskType.EXTRACT_SKILL:
+        elif fresh.type == TaskType.EXTRACT_SKILL:
             spawned.extend(self._try_spawn_abstract(job_id, tasks))
-        elif completed_task.type == TaskType.ABSTRACT_KNOWLEDGE:
+        elif fresh.type == TaskType.ABSTRACT_KNOWLEDGE:
             spawned.extend(self._try_spawn_compile_documents(job_id, tasks))
 
         return spawned

@@ -196,3 +196,73 @@ class TestScheduler:
         assert "summary" in ctx
         assert "sections" in ctx
         assert ctx["abstract"]["techniques"] == ["A"]
+
+    def test_completing_refine_scenes_spawns_analyze_and_summarize(self, tmp_path):
+        """REFINE_SCENES completion spawns analyze + summarize for each sub-section."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create a REFINE_SCENES task manually (normally created by streaming pipeline)
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=0,
+            context={
+                "chunk_index": 0,
+                "frame_paths": ["/f0.png", "/f1.png"],
+                "transcript": "hello world",
+                "timestamp_range": [0, 60],
+            },
+        )
+
+        # Agent completes REFINE_SCENES — decides chunk is one coherent section
+        queue.claim(refine.id, job.id)
+        queue.submit_result(refine.id, job.id, result={
+            "sections": [
+                {
+                    "frame_paths": ["/f0.png", "/f1.png"],
+                    "transcript": "hello world",
+                    "timestamp_range": [0, 60],
+                },
+            ],
+        })
+        new = scheduler.evaluate(job.id, refine)
+
+        assert len(new) == 2
+        types = {t.type for t in new}
+        assert TaskType.ANALYZE_FRAMES in types
+        assert TaskType.SUMMARIZE_TRANSCRIPT in types
+        # Section index derived from chunk: single section keeps chunk index
+        assert all(t.section_index == 0 for t in new)
+
+    def test_refine_scenes_split_spawns_multiple_pairs(self, tmp_path):
+        """REFINE_SCENES that splits a chunk spawns pairs for each sub-section."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=0,
+            context={
+                "chunk_index": 0,
+                "frame_paths": ["/f0.png", "/f1.png", "/f2.png"],
+                "transcript": "first part. second part.",
+                "timestamp_range": [0, 60],
+            },
+        )
+
+        # Agent decides to split into 2 sub-sections
+        queue.claim(refine.id, job.id)
+        queue.submit_result(refine.id, job.id, result={
+            "sections": [
+                {"frame_paths": ["/f0.png"], "transcript": "first part.", "timestamp_range": [0, 30]},
+                {"frame_paths": ["/f1.png", "/f2.png"], "transcript": "second part.", "timestamp_range": [30, 60]},
+            ],
+        })
+        new = scheduler.evaluate(job.id, refine)
+
+        assert len(new) == 4  # 2 analyze + 2 summarize
+        analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
+        summarize = [t for t in new if t.type == TaskType.SUMMARIZE_TRANSCRIPT]
+        assert len(analyze) == 2
+        assert len(summarize) == 2
+        # Sub-sections: chunk 0 split → indices 0 and 1
+        indices = sorted(t.section_index for t in new)
+        assert indices == [0, 0, 1, 1]
