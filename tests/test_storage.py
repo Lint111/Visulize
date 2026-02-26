@@ -71,6 +71,38 @@ class TestStorage:
         job_dir = store.get_job_dir(job.id)
         assert job_dir.exists()
 
+    def test_update_manifest_sections(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=[])]
+        store.save_manifest(job.id, sections, {"title": "Test"})
+
+        job_dir = store.get_job_dir(job.id)
+        enriched = [
+            {
+                "section_index": 0,
+                "keyframe_paths": [
+                    f"/old/path/sections/000/keyframes/f0.png",
+                ],
+                "analysis": {"techniques_observed": ["Shading"]},
+                "summary": {"summary": "Overview section"},
+                "annotations": {"section_title": "Introduction"},
+            },
+        ]
+        store.update_manifest_sections(job.id, enriched)
+        manifest = store.load_manifest(job.id)
+        # video_meta should be preserved
+        assert manifest["video_meta"]["title"] == "Test"
+        # sections should be the enriched data
+        assert len(manifest["sections"]) == 1
+        sec = manifest["sections"][0]
+        assert sec["section_index"] == 0
+        assert sec["annotations"]["section_title"] == "Introduction"
+        # keyframe_paths should be relative, not absolute
+        assert not sec["keyframe_paths"][0].startswith("/")
+        assert "sections/000/keyframes/f0.png" in sec["keyframe_paths"][0]
+
     def test_save_and_load_transcript(self, tmp_path):
         store = Storage(data_dir=tmp_path / "data")
         job = Job.create(source="test.mp4")

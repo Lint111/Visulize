@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from visulize.storage import Storage
 from visulize.work.models import Task, TaskType, TaskStatus
+from visulize.work.schemas import get_schema
 
 
 class WorkQueue:
@@ -18,6 +19,11 @@ class WorkQueue:
         section_index: int | None = None,
         depends_on: list[str] | None = None,
     ) -> Task:
+        # Inject result schema into context so agents know what to return
+        schema = get_schema(task_type)
+        if schema is not None:
+            context = {**context, "result_schema": schema}
+
         task = Task.create(
             job_id=job_id,
             task_type=task_type,
@@ -95,6 +101,47 @@ class WorkQueue:
     def get_counts(self, job_id: str) -> dict:
         tasks = self._storage.load_tasks(job_id)
         counts = {"pending": 0, "claimed": 0, "completed": 0, "failed": 0, "total": len(tasks)}
+        by_type: dict[str, dict[str, int]] = {}
         for t in tasks:
             counts[t.status.value] = counts.get(t.status.value, 0) + 1
+            tt = t.type.value if hasattr(t.type, "value") else str(t.type)
+            if tt not in by_type:
+                by_type[tt] = {"pending": 0, "claimed": 0, "completed": 0, "failed": 0, "total": 0}
+            by_type[tt]["total"] += 1
+            by_type[tt][t.status.value] = by_type[tt].get(t.status.value, 0) + 1
+        counts["by_type"] = by_type
         return counts
+
+    def search_tasks(
+        self,
+        job_id: str,
+        status: str | None = None,
+        task_type: str | None = None,
+        section_index: int | None = None,
+        compact: bool = False,
+    ) -> list[dict]:
+        """Search tasks by status, type, and/or section_index.
+
+        When *compact* is True, returns only id, type, section_index, and
+        status (no context or result) to keep responses small.
+        """
+        tasks = self._storage.load_tasks(job_id)
+        results = []
+        for t in tasks:
+            if status and t.status.value != status:
+                continue
+            tt = t.type.value if hasattr(t.type, "value") else str(t.type)
+            if task_type and tt != task_type:
+                continue
+            if section_index is not None and t.section_index != section_index:
+                continue
+            if compact:
+                results.append({
+                    "id": t.id,
+                    "type": tt,
+                    "section_index": t.section_index,
+                    "status": t.status.value,
+                })
+            else:
+                results.append(t.to_dict())
+        return results

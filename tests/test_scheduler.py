@@ -1,16 +1,19 @@
 """Tests for task dependency scheduler."""
 
 from visulize.work.queue import WorkQueue
-from visulize.work.scheduler import Scheduler
-from visulize.work.models import Job, TaskType, TaskStatus
+from visulize.work.scheduler import Scheduler, _redistribute_frames
+from visulize.work.models import Job, TaskType, TaskStatus, Section
 from visulize.storage import Storage
 
 
 class TestScheduler:
-    def _setup(self, tmp_path):
+    def _setup(self, tmp_path, *, with_manifest=False):
         store = Storage(data_dir=tmp_path / "data")
         job = Job.create(source="test.mp4")
         store.save_job(job)
+        if with_manifest:
+            sections = [Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=["/f.png"])]
+            store.save_manifest(job.id, sections, {"title": "Test"})
         queue = WorkQueue(store)
         scheduler = Scheduler(queue, store)
         return store, job, queue, scheduler
@@ -62,6 +65,32 @@ class TestScheduler:
         queue.submit_result(annotate.id, job.id, result={"annotations": []})
         new = scheduler.evaluate(job.id, annotate)
         assert any(t.type == TaskType.COMPILE_SUMMARY for t in new)
+
+    def test_annotate_completion_updates_manifest(self, tmp_path):
+        """Completing all annotate tasks should update the manifest with enriched sections."""
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+        tasks = store.load_tasks(job.id)
+
+        for t in tasks:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+            scheduler.evaluate(job.id, t)
+
+        tasks = store.load_tasks(job.id)
+        annotate = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION][0]
+        queue.claim(annotate.id, job.id)
+        queue.submit_result(annotate.id, job.id, result={"section_title": "Intro"})
+        scheduler.evaluate(job.id, annotate)
+
+        manifest = store.load_manifest(job.id)
+        assert len(manifest["sections"]) == 1
+        sec = manifest["sections"][0]
+        assert sec["section_index"] == 0
+        assert sec["annotations"]["section_title"] == "Intro"
+        # video_meta should be preserved
+        assert manifest["video_meta"]["title"] == "Test"
 
     def test_completing_compile_spawns_extract_skill(self, tmp_path):
         store, job, queue, scheduler = self._setup(tmp_path)
@@ -266,3 +295,109 @@ class TestScheduler:
         # Sub-sections: chunk 0 split → indices 0 and 1
         indices = sorted(t.section_index for t in new)
         assert indices == [0, 0, 1, 1]
+
+    def test_refine_redistributes_frames_when_agent_omits_them(self, tmp_path):
+        """When agent doesn't propagate frame_paths, scheduler distributes parent frames."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=5,
+            context={
+                "chunk_index": 5,
+                "frame_paths": ["/f0.png", "/f1.png", "/f2.png"],
+                "transcript": "part a. part b.",
+                "timestamp_range": [0, 60],
+            },
+        )
+
+        # Agent returns sub-sections WITHOUT frame_paths
+        queue.claim(refine.id, job.id)
+        queue.submit_result(refine.id, job.id, result={
+            "sections": [
+                {"transcript": "part a.", "timestamp_range": [0, 30]},
+                {"transcript": "part b.", "timestamp_range": [30, 60]},
+            ],
+        })
+        new = scheduler.evaluate(job.id, refine)
+
+        analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
+        # Each analyze task should have inherited frame_paths from parent
+        assert len(analyze) == 2
+        # 3 frames / 2 subs: first gets [f0], second gets [f1, f2] (proportional split)
+        assert analyze[0].context["frame_paths"] == ["/f0.png"]
+        assert analyze[1].context["frame_paths"] == ["/f1.png", "/f2.png"]
+
+    def test_refine_skips_empty_transcript_sections(self, tmp_path):
+        """Empty transcript sub-sections (pipeline artifacts) are filtered out."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=16,
+            context={
+                "chunk_index": 16,
+                "frame_paths": ["/f0.png"],
+                "transcript": "",
+                "timestamp_range": [0, 10],
+            },
+        )
+
+        queue.claim(refine.id, job.id)
+        queue.submit_result(refine.id, job.id, result={
+            "sections": [
+                {"transcript": "real content", "timestamp_range": [0, 5]},
+                {"transcript": "", "timestamp_range": [5, 7]},
+                {"transcript": "  ", "timestamp_range": [7, 10]},
+            ],
+        })
+        new = scheduler.evaluate(job.id, refine)
+
+        # Only 1 non-empty sub-section → 1 analyze + 1 summarize
+        assert len(new) == 2
+        analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
+        assert analyze[0].context["transcript"] == "real content"
+
+    def test_task_context_includes_result_schema(self, tmp_path):
+        """Tasks should include result_schema in their context."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        tasks = scheduler.spawn_initial_tasks(job.id, sections)
+        analyze = [t for t in tasks if t.type == TaskType.ANALYZE_FRAMES][0]
+        assert "result_schema" in analyze.context
+        assert "analysis" in analyze.context["result_schema"]
+
+
+class TestRedistributeFrames:
+    def test_even_distribution(self):
+        subs = [{}, {}, {}]
+        _redistribute_frames(subs, ["/a.png", "/b.png", "/c.png"])
+        assert subs[0]["frame_paths"] == ["/a.png"]
+        assert subs[1]["frame_paths"] == ["/b.png"]
+        assert subs[2]["frame_paths"] == ["/c.png"]
+
+    def test_more_frames_than_subs(self):
+        subs = [{}, {}]
+        _redistribute_frames(subs, ["/a.png", "/b.png", "/c.png"])
+        assert subs[0]["frame_paths"] == ["/a.png"]
+        assert subs[1]["frame_paths"] == ["/b.png", "/c.png"]
+
+    def test_more_subs_than_frames(self):
+        subs = [{}, {}, {}, {}]
+        _redistribute_frames(subs, ["/a.png", "/b.png"])
+        assert subs[0]["frame_paths"] == ["/a.png"]
+        assert subs[1]["frame_paths"] == ["/b.png"]
+        assert subs[2]["frame_paths"] == []
+        assert subs[3]["frame_paths"] == []
+
+    def test_noop_when_already_distributed(self):
+        subs = [{"frame_paths": ["/x.png"]}, {"frame_paths": ["/y.png"]}]
+        _redistribute_frames(subs, ["/a.png", "/b.png", "/c.png"])
+        # Should NOT overwrite existing distributions
+        assert subs[0]["frame_paths"] == ["/x.png"]
+        assert subs[1]["frame_paths"] == ["/y.png"]
+
+    def test_noop_when_no_parent_frames(self):
+        subs = [{}, {}]
+        _redistribute_frames(subs, [])
+        assert "frame_paths" not in subs[0]

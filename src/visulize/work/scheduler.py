@@ -7,6 +7,40 @@ from visulize.work.queue import WorkQueue
 from visulize.work.models import Task, TaskType, TaskStatus
 
 
+def _redistribute_frames(sub_sections: list[dict], parent_frames: list[str]) -> None:
+    """Distribute parent keyframes across sub-sections that lack their own.
+
+    When a refine_scenes agent doesn't propagate frame_paths to sub-sections,
+    this evenly distributes the parent chunk's frames.  Modifies sub-sections
+    in place.
+    """
+    if not parent_frames:
+        return
+
+    # Check if any sub-section already has frames
+    any_have_frames = any(s.get("frame_paths") for s in sub_sections)
+    if any_have_frames:
+        return  # Agent already distributed them
+
+    n_subs = len(sub_sections)
+    n_frames = len(parent_frames)
+
+    if n_subs <= n_frames:
+        # More frames than sub-sections: assign ~evenly
+        for i, sub in enumerate(sub_sections):
+            # Pick frames proportionally
+            start = i * n_frames // n_subs
+            end = (i + 1) * n_frames // n_subs
+            sub["frame_paths"] = parent_frames[start:end]
+    else:
+        # More sub-sections than frames: each gets at most 1
+        for i, sub in enumerate(sub_sections):
+            if i < n_frames:
+                sub["frame_paths"] = [parent_frames[i]]
+            else:
+                sub["frame_paths"] = []
+
+
 class Scheduler:
     def __init__(self, queue: WorkQueue, storage: Storage):
         self._queue = queue
@@ -40,16 +74,33 @@ class Scheduler:
         return created
 
     def _spawn_from_refined(self, job_id: str, refine_task: Task) -> list[Task]:
-        """Spawn analyze + summarize pairs from REFINE_SCENES result."""
+        """Spawn analyze + summarize pairs from REFINE_SCENES result.
+
+        Handles two common agent issues:
+        - Empty frame_paths in sub-sections: redistributes the parent chunk's
+          keyframes evenly across sub-sections.
+        - Empty transcript sub-sections: skips them entirely to avoid
+          wasted downstream work.
+        """
         result = refine_task.result or {}
         sub_sections = result.get("sections", [])
         if not sub_sections:
             return []
 
         chunk_index = refine_task.context.get("chunk_index", refine_task.section_index or 0)
+        parent_frames = refine_task.context.get("frame_paths", [])
+
+        # Filter out empty sub-sections (no transcript = pipeline artifact)
+        non_empty = [s for s in sub_sections if s.get("transcript", "").strip()]
+        if not non_empty:
+            non_empty = sub_sections  # Keep all if everything is empty
+
+        # Auto-redistribute parent frames when agents don't propagate them
+        _redistribute_frames(non_empty, parent_frames)
+
         created = []
-        for i, sub in enumerate(sub_sections):
-            section_index = chunk_index * 100 + i if len(sub_sections) > 1 else chunk_index
+        for i, sub in enumerate(non_empty):
+            section_index = chunk_index * 100 + i
             t_analyze = self._queue.create_task(
                 job_id, TaskType.ANALYZE_FRAMES,
                 section_index=section_index,
@@ -155,10 +206,16 @@ class Scheduler:
             for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
                 sections_data.append({
                     "section_index": at.section_index,
+                    "keyframe_paths": at.context.get("frame_paths", []),
                     "analysis": at.context.get("analysis"),
                     "summary": at.context.get("summary"),
                     "annotations": at.result,
                 })
+
+            # Update manifest with enriched section data now that all
+            # sections have been analyzed, summarized, and annotated.
+            self._storage.update_manifest_sections(job_id, sections_data)
+
             dep_ids = [t.id for t in annotate_tasks]
             task = self._queue.create_task(
                 job_id, TaskType.COMPILE_SUMMARY,

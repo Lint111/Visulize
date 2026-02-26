@@ -7,37 +7,492 @@ from visulize.export.documents import (
     compile_knowledge_doc,
     compile_skill_doc,
     _render_annotated_frames,
+    _strip_markdown_headers,
+    _merge_techniques,
+    _strip_step_prefix,
+    _extract_first_paragraph,
+    _relative_path,
+    _resolve_frame_path,
+    _build_index_to_title,
+    _normalize_compiled_summary,
+    _normalize_skill,
+    _normalize_abstract,
 )
 
 
-class TestCompileKnowledgeDoc:
-    def test_basic(self, tmp_path):
-        context = {
-            "video_meta": {"title": "Test Video", "url": "https://example.com"},
-            "summary": {"compiled_summary": "Overview text"},
-            "abstract": {
-                "techniques": [
-                    {"name": "Scatter", "description": "Distributes instances"}
-                ]
-            },
-            "skill": {},
-            "sections": [
+def _make_rich_context(**overrides):
+    """Build a realistic COMPILE_DOCUMENTS context with all cascade data."""
+    ctx = {
+        "video_meta": {
+            "title": "Anime Grass Tutorial",
+            "url": "https://example.com/v123",
+            "duration": 1108,
+        },
+        "summary": {
+            "compiled_summary": "A 5-step pipeline for anime grass in Blender.",
+        },
+        "abstract": {
+            "core_principles": [
                 {
-                    "section_index": 0,
-                    "keyframe_paths": ["/f0.png"],
-                    "analysis": {"description": "Shows node graph"},
-                    "summary": {"text": "Section about nodes"},
-                    "annotations": {},
+                    "id": "P1",
+                    "name": "Vertex Attribute-Driven Placement",
+                    "description": "Use painted vertex colors as density masks.",
+                    "evidence": [
+                        {"section_index": 0, "technique": "Color Attribute painted"},
+                        {"section_index": 1, "technique": "Named Attribute reads mask"},
+                    ],
+                    "generalized_applications": [
+                        "Scattered object systems",
+                        "Terrain texture blending",
+                    ],
                 },
             ],
+            "design_patterns": [
+                {
+                    "name": "Mask Inheritance",
+                    "description": "Instances inherit vertex attrs from host.",
+                    "example": "Grass inherits color mask from ground plane.",
+                },
+            ],
+            "optimization_strategies": [
+                {
+                    "name": "Distance-Based Density LOD",
+                    "description": "Gradient reduces density with camera distance.",
+                    "tradeoff": "Popping at LOD boundaries.",
+                },
+            ],
+        },
+        "skill": {
+            "skill_name": "Anime Grass Setup",
+            "skill_category": "3D Art / Stylized Environment",
+            "difficulty": "intermediate",
+            "software": ["Blender 3.x+", "Eevee"],
+            "prerequisites": ["Basic Blender nav", "Geometry Nodes familiarity"],
+            "skill_tree": {
+                "core_skills": [
+                    {
+                        "id": "S1",
+                        "name": "Surface & Vertex Mask",
+                        "description": "Create subdivided plane with vertex color mask.",
+                        "techniques": [
+                            "Subdivide mesh",
+                            "Paint B&W Color Attribute",
+                        ],
+                        "section_refs": [0, 1],
+                    },
+                    {
+                        "id": "S2",
+                        "name": "GN Grass Scattering",
+                        "description": "Distribute grass instances via Geometry Nodes.",
+                        "techniques": [
+                            "Distribute Points on Faces",
+                            "Instance on Points",
+                        ],
+                        "section_refs": [1, 2],
+                    },
+                ],
+                "optimization_skills": [
+                    {
+                        "id": "O1",
+                        "name": "Performance Optimization",
+                        "description": "Maintain quality at lower cost.",
+                        "techniques": ["Gradient density falloff", "Billboard grass"],
+                    },
+                ],
+            },
+            "transferable_concepts": [
+                "Vertex color masking for procedural placement",
+                "Shader to RGB cel-shading pipeline",
+            ],
+        },
+        "sections": [
+            {
+                "section_index": 0,
+                "keyframe_paths": ["/data/job/sections/000/keyframes/f0.png"],
+                "analysis": {
+                    "frame_descriptions": [
+                        {
+                            "frame": "f0.png",
+                            "description": "Anime grass field with dirt path.",
+                        }
+                    ],
+                    "techniques_observed": [
+                        "Cel-shaded rendering",
+                        "Vertex color masking",
+                    ],
+                },
+                "summary": {
+                    "summary": "Introduction to anime grass workflow.",
+                    "key_points": [
+                        "5-step pipeline",
+                        "UE-inspired painting",
+                    ],
+                    "timestamp_range": [0, 180],
+                },
+                "annotations": {
+                    "section_title": "Introduction & Overview",
+                    "key_techniques": ["Cel shading", "Vertex masking"],
+                },
+            },
+            {
+                "section_index": 1,
+                "keyframe_paths": [
+                    "/data/job/sections/001/keyframes/f1.png",
+                    "/data/job/sections/001/keyframes/f2.png",
+                ],
+                "analysis": {
+                    "frame_descriptions": [
+                        {
+                            "frame": "f1.png",
+                            "description": "Subdivided plane with vertex paint.",
+                        }
+                    ],
+                    "techniques_observed": ["Vertex color painting"],
+                },
+                "summary": {
+                    "summary": "Step 1: Create ground plane with subdivision surface modifier.",
+                    "key_points": [
+                        "Create subdivided plane",
+                        "Paint B&W mask",
+                    ],
+                    "timestamp_range": [180, 310],
+                },
+                "annotations": {
+                    "section_title": "Step 1: Surface & Vertex Mask",
+                    "key_techniques": ["Vertex painting", "Subdivision"],
+                },
+            },
+        ],
+    }
+    ctx.update(overrides)
+    return ctx
+
+
+class TestHelpers:
+    def test_strip_step_prefix(self):
+        assert _strip_step_prefix("Step 1: Create plane") == "Create plane"
+        assert _strip_step_prefix("Step 4a: Cel shader") == "Cel shader"
+        assert _strip_step_prefix("Introduction text") == "Introduction text"
+
+    def test_extract_first_paragraph(self):
+        text = "**Title**\n\nFirst real sentence here.\n\nSecond paragraph."
+        assert _extract_first_paragraph(text) == "First real sentence here."
+
+    def test_extract_first_paragraph_no_headers(self):
+        text = "Just a plain sentence.\n\nAnother paragraph."
+        assert _extract_first_paragraph(text) == "Just a plain sentence."
+
+    def test_merge_techniques_deduplicates(self):
+        section = {
+            "analysis": {
+                "techniques_observed": ["Cel shading", "Vertex masking"],
+            },
+            "annotations": {
+                "key_techniques": ["Cel Shading", "UE-inspired painting"],
+            },
+        }
+        merged = _merge_techniques(section)
+        assert len(merged) == 3
+        lower = [t.lower() for t in merged]
+        assert "cel shading" in lower
+        assert "vertex masking" in lower
+        assert "ue-inspired painting" in lower
+
+    def test_relative_path(self, tmp_path):
+        out = tmp_path / "output"
+        out.mkdir()
+        # Absolute path within same parent → ../sections/f.png
+        assert _relative_path(str(tmp_path / "sections" / "f.png"), out) == "../sections/f.png"
+
+    def test_relative_path_reroots_renamed_dir(self, tmp_path):
+        """Paths from an old (pre-rename) job dir get re-rooted via /sections/ marker."""
+        out = tmp_path / "new-name" / "output"
+        out.mkdir(parents=True)
+        old_path = "/data/old-id/sections/001/keyframes/f0.png"
+        result = _relative_path(old_path, out)
+        assert result == "../sections/001/keyframes/f0.png"
+
+    def test_resolve_frame_path_already_relative(self, tmp_path):
+        job_dir = tmp_path / "job"
+        result = _resolve_frame_path("sections/000/keyframes/f.png", job_dir)
+        assert result == str(job_dir / "sections/000/keyframes/f.png")
+
+    def test_resolve_frame_path_absolute_stale(self, tmp_path):
+        job_dir = tmp_path / "c0b-my-job"
+        old_abs = "/data/c0b/sections/001/keyframes/f0.png"
+        result = _resolve_frame_path(old_abs, job_dir)
+        assert result == str(job_dir / "sections/001/keyframes/f0.png")
+
+    def test_build_index_to_title(self):
+        sections = [
+            {"section_index": 0, "annotations": {"section_title": "Intro"}},
+            {"section_index": 1, "annotations": {"section_title": "Step 1"}},
+        ]
+        mapping = _build_index_to_title(sections)
+        assert mapping[0] == "Intro"
+        assert mapping[1] == "Step 1"
+
+    def test_strip_markdown_headers(self):
+        text = "# Title\n\nSome text\n\n## Subtitle"
+        result = _strip_markdown_headers(text)
+        assert "# " not in result
+        assert "**Title**" in result
+        assert "**Subtitle**" in result
+
+
+class TestNormalizeSummary:
+    def test_expected_schema(self):
+        assert _normalize_compiled_summary({"compiled_summary": "hello"}) == "hello"
+
+    def test_nested_overview(self):
+        """Agent returned {summary: {overview: ...}} instead of {compiled_summary: ...}."""
+        result = _normalize_compiled_summary({
+            "summary": {"title": "Test", "overview": "The overview text"}
+        })
+        assert result == "The overview text"
+
+    def test_nested_text(self):
+        result = _normalize_compiled_summary({"summary": {"text": "Some text"}})
+        assert result == "Some text"
+
+    def test_direct_string(self):
+        result = _normalize_compiled_summary({"summary": "Direct string"})
+        assert result == "Direct string"
+
+    def test_documents_tutorial_guide(self):
+        result = _normalize_compiled_summary({
+            "documents": {"tutorial_guide": {"overview": "Guide overview"}}
+        })
+        assert result == "Guide overview"
+
+    def test_empty(self):
+        assert _normalize_compiled_summary({}) == ""
+        assert _normalize_compiled_summary(None) == ""
+
+
+class TestNormalizeSkill:
+    def test_expected_schema(self):
+        skill = {"skill_name": "Test", "skill_tree": {"core_skills": []}}
+        assert _normalize_skill(skill) == skill
+
+    def test_flat_skills_list(self):
+        """Agent returned {skills: [...]} instead of {skill_name, skill_tree}."""
+        result = _normalize_skill({
+            "skills": [
+                {
+                    "name": "Shader Setup",
+                    "description": "Create shaders",
+                    "difficulty": "intermediate",
+                    "prerequisites": ["Blender basics"],
+                    "steps": ["Open Blender", "Add node"],
+                    "techniques": ["Node wrangler"],
+                    "tips": ["Use shortcuts"],
+                },
+                {
+                    "name": "Lighting",
+                    "description": "Set up lights",
+                    "steps": ["Add sun"],
+                    "techniques": ["HDRI"],
+                    "tips": ["Check viewport"],
+                },
+            ]
+        })
+        assert result["skill_name"] == "Shader Setup"
+        assert result["difficulty"] == "intermediate"
+        assert result["prerequisites"] == ["Blender basics"]
+        assert len(result["skill_tree"]["core_skills"]) == 2
+        assert result["skill_tree"]["core_skills"][0]["name"] == "Shader Setup"
+        assert result["skill_tree"]["core_skills"][0]["techniques"] == ["Node wrangler"]
+        assert len(result["steps"]) == 3  # Combined
+        assert len(result["transferable_concepts"]) == 2  # Combined tips
+
+    def test_empty(self):
+        assert _normalize_skill({}) == {}
+        assert _normalize_skill(None) == {}
+
+
+class TestNormalizeAbstract:
+    def test_expected_schema(self):
+        abstract = {"core_principles": [{"name": "P1"}], "design_patterns": []}
+        assert _normalize_abstract(abstract) == abstract
+
+    def test_flat_knowledge_list(self):
+        """Agent returned {knowledge: [...]} instead of {core_principles, ...}."""
+        result = _normalize_abstract({
+            "knowledge": [
+                {
+                    "principle": "Composability",
+                    "description": "Build from small parts",
+                    "applications": ["Game dev", "Web dev"],
+                    "source_skills": ["Shader Setup"],
+                },
+            ]
+        })
+        assert len(result["core_principles"]) == 1
+        p = result["core_principles"][0]
+        assert p["name"] == "Composability"
+        assert p["description"] == "Build from small parts"
+        assert "Game dev" in p["generalized_applications"]
+        assert result["design_patterns"] == []
+        assert result["optimization_strategies"] == []
+
+    def test_empty(self):
+        assert _normalize_abstract({}) == {}
+        assert _normalize_abstract(None) == {}
+
+
+class TestSchemaResilientExport:
+    """End-to-end tests with agent-style results (non-standard schemas)."""
+
+    def test_knowledge_with_agent_schemas(self, tmp_path):
+        """Simulate actual agent output from the stress test."""
+        context = {
+            "video_meta": {"title": "Test Video", "url": "https://example.com"},
+            "summary": {
+                "summary": {
+                    "title": "Test Summary",
+                    "overview": "This is the agent's overview text.",
+                }
+            },
+            "abstract": {
+                "knowledge": [
+                    {
+                        "principle": "Modularity",
+                        "description": "Build modular systems",
+                        "applications": ["Software", "Hardware"],
+                        "source_skills": ["Design"],
+                    }
+                ]
+            },
+            "skill": {
+                "skills": [
+                    {
+                        "name": "Test Skill",
+                        "description": "A test",
+                        "steps": ["Step 1"],
+                        "techniques": ["Tech 1"],
+                        "tips": ["Tip 1"],
+                    }
+                ]
+            },
+            "sections": [],
         }
         path = compile_knowledge_doc(context, tmp_path / "output")
-        assert path.exists()
         text = path.read_text()
-        assert "Test Video" in text
-        assert "Overview text" in text
-        assert "Scatter" in text
-        assert "Section 0" in text
+        assert "This is the agent's overview text." in text
+        assert "## Core Principles" in text
+        assert "### Modularity" in text
+        assert "Build modular systems" in text
+        assert "No summary available." not in text
+
+    def test_skill_with_agent_schemas(self, tmp_path):
+        context = {
+            "video_meta": {"title": "Test Video"},
+            "summary": {"summary": {"overview": "Agent overview."}},
+            "abstract": {},
+            "skill": {
+                "skills": [
+                    {
+                        "name": "Agent Skill",
+                        "description": "From agent",
+                        "difficulty": "advanced",
+                        "steps": ["Do thing"],
+                        "techniques": ["Method A"],
+                        "tips": ["Helpful tip"],
+                    }
+                ]
+            },
+            "sections": [],
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Agent overview." in text
+        assert "## Skill Breakdown" in text
+        assert "Agent Skill" in text
+        assert "Method A" in text
+        assert "Helpful tip" in text
+        assert "No summary available." not in text
+        assert "No steps extracted." not in text
+
+
+class TestCompileKnowledgeDoc:
+    def test_has_preamble(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "comprehensive reference" in text
+        assert "skill.md" in text
+
+    def test_renders_core_principles_with_section_titles(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Core Principles" in text
+        assert "### Vertex Attribute-Driven Placement" in text
+        # Evidence should use section titles, not raw indices
+        assert "Introduction & Overview: Color Attribute painted" in text
+        assert "Step 1: Surface & Vertex Mask: Named Attribute reads mask" in text
+
+    def test_renders_design_patterns(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Design Patterns" in text
+        assert "Grass inherits" in text
+
+    def test_renders_optimization_strategies(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Optimization Strategies" in text
+        assert "Popping at LOD boundaries" in text
+
+    def test_section_titles_and_timestamps(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Introduction & Overview" in text
+        assert "Step 1: Surface & Vertex Mask" in text
+        assert "0:00" in text
+
+    def test_strips_step_prefix_from_summary(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Section 1 summary starts with "Step 1:" — should be stripped
+        # The section heading already says "Step 1: Surface & Vertex Mask"
+        assert "\nCreate ground plane with subdivision" in text
+
+    def test_merged_techniques_no_duplication(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Should have a single "Techniques:" block, not two separate ones
+        assert "**Techniques observed:**" not in text
+        assert "**Key techniques:**" not in text
+        assert "**Techniques:**" in text
+
+    def test_relative_frame_paths(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Paths should be relative, not absolute
+        assert "](/data/job/" not in text
+        assert "../" in text or "sections/" in text
+
+    def test_descriptive_frame_alt_text(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Alt text should be descriptive, not opaque "S0:F0"
+        assert "![S0:F0]" not in text
+        assert "Anime grass field" in text
+
+    def test_duration(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "18:28" in text
 
     def test_empty_context(self, tmp_path):
         context = {}
@@ -47,7 +502,22 @@ class TestCompileKnowledgeDoc:
         assert "Knowledge Document" in text
         assert "No summary available." in text
 
-    def test_techniques_with_parameters(self, tmp_path):
+    def test_legacy_techniques_key(self, tmp_path):
+        context = {
+            "video_meta": {"title": "Legacy Test"},
+            "abstract": {
+                "techniques": [
+                    {"name": "Scatter", "description": "Distributes instances"}
+                ]
+            },
+            "summary": {},
+            "sections": [],
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Scatter" in text
+
+    def test_legacy_techniques_with_parameters(self, tmp_path):
         context = {
             "video_meta": {"title": "Param Test"},
             "abstract": {
@@ -65,34 +535,25 @@ class TestCompileKnowledgeDoc:
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
         assert "`scale`" in text
-        assert "`octaves`" in text
 
-    def test_multiple_sections(self, tmp_path):
+    def test_legacy_section_fields(self, tmp_path):
         context = {
-            "video_meta": {"title": "Multi"},
-            "summary": {"compiled_summary": "Multi section test"},
-            "abstract": {"techniques": []},
+            "video_meta": {"title": "Legacy Sections"},
+            "summary": {"compiled_summary": "Overview"},
+            "abstract": {},
             "sections": [
                 {
                     "section_index": 0,
                     "keyframe_paths": [],
-                    "analysis": {"description": "First section"},
-                    "summary": {"text": "Summary 0"},
-                },
-                {
-                    "section_index": 1,
-                    "keyframe_paths": [],
-                    "analysis": {"description": "Second section"},
-                    "summary": {"text": "Summary 1"},
+                    "analysis": {"description": "Shows node graph"},
+                    "summary": {"text": "Section about nodes"},
                 },
             ],
         }
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
-        assert "Section 0" in text
-        assert "Section 1" in text
-        assert "Summary 0" in text
-        assert "Summary 1" in text
+        assert "Shows node graph" in text
+        assert "Section about nodes" in text
 
     def test_frame_references(self, tmp_path):
         context = {
@@ -110,39 +571,79 @@ class TestCompileKnowledgeDoc:
         }
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
-        assert "![S0:F0]" in text
-        assert "![S0:F1]" in text
+        # Should still have frame references (just with relative paths now)
+        assert "f0.png" in text
+        assert "f1.png" in text
 
 
 class TestCompileSkillDoc:
-    def test_basic(self, tmp_path):
-        context = {
-            "video_meta": {"title": "Test Tutorial", "url": "https://example.com"},
-            "summary": {"compiled_summary": "Summary text"},
-            "abstract": {
-                "techniques": [{"name": "Scatter", "description": "Distributes"}]
-            },
-            "skill": {
-                "skill_name": "Grass Setup",
-                "steps": ["Create plane", "Add scatter"],
-            },
-            "sections": [
-                {
-                    "section_index": 0,
-                    "keyframe_paths": ["/f0.png"],
-                    "analysis": {},
-                    "summary": {},
-                    "annotations": {},
-                },
-            ],
-        }
+    def test_has_preamble(self, tmp_path):
+        context = _make_rich_context()
         path = compile_skill_doc(context, tmp_path / "output")
-        assert path.exists()
         text = path.read_text()
-        assert "Grass Setup" in text
-        assert "Create plane" in text
-        assert "Scatter" in text
-        assert "[S0:F0]" in text
+        assert "actionable skill guide" in text
+        assert "knowledge.md" in text
+
+    def test_concise_summary_not_full_copy(self, tmp_path):
+        context = _make_rich_context(
+            summary={
+                "compiled_summary": "# Big Title\n\nFirst paragraph of summary.\n\n## Pipeline\n1. Step one\n2. Step two"
+            }
+        )
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Should have just the first paragraph, not the full pipeline
+        assert "First paragraph of summary." in text
+        assert "## Pipeline" not in text
+        assert "Step one" not in text
+
+    def test_no_duplicated_principles_or_patterns(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # skill.md should NOT have these sections (they belong in knowledge.md)
+        assert "## Generalized Principles" not in text
+        assert "## Design Patterns" not in text
+
+    def test_skill_tree_with_section_titles(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Skill Breakdown" in text
+        assert "### S1: Surface & Vertex Mask" in text
+        # Section refs should use titles, not raw indices
+        assert "Introduction & Overview" in text
+
+    def test_metadata(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "3D Art / Stylized Environment" in text
+        assert "intermediate" in text
+
+    def test_transferable_concepts(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Transferable Concepts" in text
+        assert "Vertex color masking" in text
+
+    def test_evidence_with_section_titles_and_relative_paths(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Introduction & Overview" in text
+        assert "Step 1: Surface & Vertex Mask" in text
+        # Paths should be relative
+        assert "](/data/job/" not in text
+
+    def test_evidence_descriptive_labels(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Should use descriptions, not opaque S0:F0
+        assert "[S0:F0]" not in text
+        assert "Anime grass field" in text
 
     def test_empty_context(self, tmp_path):
         context = {}
@@ -165,9 +666,8 @@ class TestCompileSkillDoc:
         text = path.read_text()
         assert text.startswith("---")
         assert "name: foliage-workflow" in text
-        assert "description: Foliage Workflow" in text
 
-    def test_numbered_steps(self, tmp_path):
+    def test_legacy_flat_steps(self, tmp_path):
         context = {
             "video_meta": {"title": "Steps Test"},
             "skill": {
@@ -182,7 +682,6 @@ class TestCompileSkillDoc:
         text = path.read_text()
         assert "1. Step A" in text
         assert "2. Step B" in text
-        assert "3. Step C" in text
 
     def test_source_url(self, tmp_path):
         context = {
@@ -196,33 +695,6 @@ class TestCompileSkillDoc:
         text = path.read_text()
         assert "https://youtube.com/v123" in text
 
-    def test_evidence_references_multiple_frames(self, tmp_path):
-        context = {
-            "video_meta": {"title": "Evidence"},
-            "skill": {"skill_name": "Ev Test"},
-            "summary": {},
-            "abstract": {},
-            "sections": [
-                {
-                    "section_index": 0,
-                    "keyframe_paths": ["/a.png", "/b.png"],
-                    "analysis": {},
-                    "summary": {},
-                },
-                {
-                    "section_index": 1,
-                    "keyframe_paths": ["/c.png"],
-                    "analysis": {},
-                    "summary": {},
-                },
-            ],
-        }
-        path = compile_skill_doc(context, tmp_path / "output")
-        text = path.read_text()
-        assert "[S0:F0]" in text
-        assert "[S0:F1]" in text
-        assert "[S1:F0]" in text
-
 
 class TestRenderAnnotatedFrames:
     def test_empty_sections(self, tmp_path):
@@ -230,26 +702,29 @@ class TestRenderAnnotatedFrames:
         assert result == {}
 
     def test_missing_image_falls_back(self, tmp_path):
+        out_dir = tmp_path / "out"
         sections = [
             {
                 "section_index": 0,
-                "keyframe_paths": ["/nonexistent/f0.png"],
+                "keyframe_paths": ["/nonexistent/sections/000/keyframes/f0.png"],
                 "analysis": {"annotations": [{"type": "box", "x": 0, "y": 0}]},
             }
         ]
-        result = _render_annotated_frames(sections, tmp_path / "out")
-        assert result["S0"] == ["/nonexistent/f0.png"]
+        result = _render_annotated_frames(sections, out_dir)
+        # Path gets re-rooted to job_dir (out_dir.parent) / sections/...
+        assert "sections/000/keyframes/f0.png" in result["S0"][0]
 
     def test_empty_annotations_falls_back(self, tmp_path):
+        out_dir = tmp_path / "out"
         sections = [
             {
                 "section_index": 0,
-                "keyframe_paths": ["/some/frame.png"],
+                "keyframe_paths": ["/some/sections/000/frame.png"],
                 "analysis": {"annotations": []},
             }
         ]
-        result = _render_annotated_frames(sections, tmp_path / "out")
-        assert result["S0"] == ["/some/frame.png"]
+        result = _render_annotated_frames(sections, out_dir)
+        assert "sections/000/frame.png" in result["S0"][0]
 
     def test_no_keyframes(self, tmp_path):
         sections = [

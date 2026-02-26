@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from visulize.work.models import Job, Task, Section
+
+
+def _slugify(text: str, max_len: int = 50) -> str:
+    """Convert text to a filesystem-safe slug."""
+    s = text.lower().strip()
+    s = re.sub(r"[^\w\s-]", "", s)
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-")
+    return s[:max_len].rstrip("-")
 
 
 class Storage:
@@ -13,10 +23,41 @@ class Storage:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
+    def _resolve_job_dir(self, job_id: str) -> Path | None:
+        """Find an existing directory for *job_id* (with optional slug suffix)."""
+        exact = self.data_dir / job_id
+        if exact.is_dir():
+            return exact
+        prefix = job_id + "-"
+        for d in self.data_dir.iterdir():
+            if d.is_dir() and d.name.startswith(prefix):
+                return d
+        return None
+
     def get_job_dir(self, job_id: str) -> Path:
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is not None:
+            return resolved
         d = self.data_dir / job_id
         d.mkdir(parents=True, exist_ok=True)
         return d
+
+    def set_job_label(self, job_id: str, label: str) -> Path:
+        """Rename the job directory to ``{job_id}-{slug}`` for readability.
+
+        No-op if the directory already has a slug suffix.
+        Returns the (possibly renamed) directory path.
+        """
+        current = self._resolve_job_dir(job_id) or (self.data_dir / job_id)
+        if "-" in current.name[len(job_id):]:
+            return current  # already labelled
+        slug = _slugify(label)
+        if not slug:
+            return current
+        target = self.data_dir / f"{job_id}-{slug}"
+        if current.exists() and not target.exists():
+            current.rename(target)
+        return target
 
     # --- Jobs ---
 
@@ -25,7 +66,10 @@ class Storage:
         (job_dir / "job.json").write_text(json.dumps(job.to_dict(), indent=2))
 
     def load_job(self, job_id: str) -> Job | None:
-        path = self.data_dir / job_id / "job.json"
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "job.json"
         if not path.exists():
             return None
         return Job.from_dict(json.loads(path.read_text()))
@@ -45,7 +89,10 @@ class Storage:
         (job_dir / "work_log.json").write_text(json.dumps(data, indent=2))
 
     def load_tasks(self, job_id: str) -> list[Task]:
-        path = self.data_dir / job_id / "work_log.json"
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return []
+        path = resolved / "work_log.json"
         if not path.exists():
             return []
         return [Task.from_dict(d) for d in json.loads(path.read_text())]
@@ -68,8 +115,45 @@ class Storage:
         }
         (job_dir / "manifest.json").write_text(json.dumps(data, indent=2))
 
+    def update_manifest_sections(self, job_id: str, sections: list[dict]) -> None:
+        """Replace the manifest's sections with enriched data from the cascade.
+
+        Called after annotate tasks complete so the manifest reflects the refined
+        section structure (section_index, titles, analysis, etc.) rather than the
+        original pre-refinement chunks.
+        """
+        manifest = self.load_manifest(job_id)
+        if manifest is None:
+            return
+        job_dir = self._resolve_job_dir(job_id) or self.get_job_dir(job_id)
+        # Convert absolute keyframe paths to job-dir-relative for portability
+        for sec in sections:
+            paths = sec.get("keyframe_paths", [])
+            sec["keyframe_paths"] = [
+                self._make_relative(p, job_dir) for p in paths
+            ]
+        manifest["sections"] = sections
+        (job_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+    def _make_relative(self, path_str: str, job_dir: Path) -> str:
+        """Convert an absolute path to relative from job_dir if it's inside it."""
+        try:
+            rel = Path(path_str).relative_to(job_dir)
+            return str(rel)
+        except ValueError:
+            # Path might reference the old (pre-rename) job directory;
+            # extract the portion after /sections/ and keep it relative.
+            marker = "/sections/"
+            idx = path_str.find(marker)
+            if idx != -1:
+                return path_str[idx + 1:]  # "sections/000/keyframes/..."
+            return path_str
+
     def load_manifest(self, job_id: str) -> dict | None:
-        path = self.data_dir / job_id / "manifest.json"
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "manifest.json"
         if not path.exists():
             return None
         return json.loads(path.read_text())
@@ -81,7 +165,10 @@ class Storage:
         (job_dir / "transcript.json").write_text(json.dumps(transcript, indent=2))
 
     def load_transcript(self, job_id: str) -> dict | None:
-        path = self.data_dir / job_id / "transcript.json"
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "transcript.json"
         if not path.exists():
             return None
         return json.loads(path.read_text())

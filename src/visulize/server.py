@@ -79,9 +79,15 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
     ]
 
 
-def _handle_poll_work(job_id: str, limit: int, storage: Storage) -> list[dict]:
+def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False) -> list[dict]:
     queue = WorkQueue(storage)
     tasks = queue.poll(job_id, limit=limit)
+    if compact:
+        return [
+            {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
+             "section_index": t.section_index, "status": t.status.value}
+            for t in tasks
+        ]
     return [t.to_dict() for t in tasks]
 
 
@@ -92,10 +98,16 @@ def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
         return task.to_dict()
 
 
-def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage) -> list[dict]:
+def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage, compact: bool = False) -> list[dict]:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
         claimed = queue.batch_claim(task_ids, job_id)
+        if compact:
+            return [
+                {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
+                 "section_index": t.section_index, "status": t.status.value}
+                for t in claimed
+            ]
         return [t.to_dict() for t in claimed]
 
 
@@ -128,6 +140,21 @@ def _handle_get_task(task_id: str, job_id: str, storage: Storage) -> dict:
     if task is None:
         return {"error": f"Task {task_id} not found"}
     return task.to_dict()
+
+
+def _handle_search_tasks(
+    job_id: str,
+    storage: Storage,
+    status: str | None = None,
+    task_type: str | None = None,
+    section_index: int | None = None,
+    compact: bool = False,
+) -> list[dict]:
+    queue = WorkQueue(storage)
+    return queue.search_tasks(
+        job_id, status=status, task_type=task_type,
+        section_index=section_index, compact=compact,
+    )
 
 
 def _handle_get_manifest(job_id: str, storage: Storage) -> dict:
@@ -230,7 +257,7 @@ async def list_jobs() -> list[dict]:
 
 
 @mcp.tool()
-async def poll_work(job_id: str, limit: int = 5) -> list[dict]:
+async def poll_work(job_id: str, limit: int = 5, compact: bool = False) -> list[dict]:
     """Get pending tasks ready for the agent to work on.
 
     Returns tasks whose dependencies are satisfied. Does NOT auto-claim.
@@ -238,8 +265,9 @@ async def poll_work(job_id: str, limit: int = 5) -> list[dict]:
     Args:
         job_id: The job ID.
         limit: Max number of tasks to return (default 5).
+        compact: If true, return only id/type/section_index/status (no context payloads).
     """
-    return _handle_poll_work(job_id, limit, _get_storage())
+    return _handle_poll_work(job_id, limit, _get_storage(), compact=compact)
 
 
 @mcp.tool()
@@ -254,7 +282,7 @@ async def claim_task(task_id: str, job_id: str) -> dict:
 
 
 @mcp.tool()
-async def batch_claim_tasks(task_ids: list[str], job_id: str) -> list[dict]:
+async def batch_claim_tasks(task_ids: list[str], job_id: str, compact: bool = False) -> list[dict]:
     """Claim multiple pending tasks atomically. Returns claimed task payloads.
 
     Use for batch processing -- claim several tasks at once, then dispatch
@@ -263,8 +291,9 @@ async def batch_claim_tasks(task_ids: list[str], job_id: str) -> list[dict]:
     Args:
         task_ids: List of task IDs to claim.
         job_id: The job these tasks belong to.
+        compact: If true, return only id/type/section_index/status (no context payloads).
     """
-    return _handle_batch_claim(task_ids, job_id, _get_storage())
+    return _handle_batch_claim(task_ids, job_id, _get_storage(), compact=compact)
 
 
 @mcp.tool()
@@ -300,6 +329,32 @@ async def get_task(task_id: str, job_id: str) -> dict:
         job_id: The job ID.
     """
     return _handle_get_task(task_id, job_id, _get_storage())
+
+
+@mcp.tool()
+async def search_tasks(
+    job_id: str,
+    status: str | None = None,
+    task_type: str | None = None,
+    section_index: int | None = None,
+    compact: bool = False,
+) -> list[dict]:
+    """Search tasks by status, type, and/or section index.
+
+    Use compact=true to get only task IDs/types/status (no large payloads).
+
+    Args:
+        job_id: The job ID.
+        status: Filter by status (pending, claimed, completed, failed).
+        task_type: Filter by task type (e.g., annotate_section).
+        section_index: Filter by section index.
+        compact: If true, return only id/type/status/section_index (no context/result).
+    """
+    return _handle_search_tasks(
+        job_id, _get_storage(),
+        status=status, task_type=task_type,
+        section_index=section_index, compact=compact,
+    )
 
 
 @mcp.tool()
