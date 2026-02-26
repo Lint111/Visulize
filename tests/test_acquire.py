@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 from unittest.mock import patch, MagicMock
-from visulize.pipeline.acquire import download_video, transcribe_local, parse_vtt
+from visulize.pipeline.acquire import download_video, download_lowres, transcribe_local, parse_vtt
 
 
 class TestDownloadVideo:
@@ -25,6 +25,22 @@ class TestDownloadVideo:
         result = download_video(str(video), tmp_path)
         assert result["title"] == "local"
         mock_run.assert_not_called()
+
+
+class TestDownloadLowres:
+    def test_local_file_returns_immediately(self, tmp_path):
+        result = download_lowres("/path/to/video.mp4", tmp_path / "out")
+        assert result["id"] == "video"
+        assert "local_path" in result
+
+    @patch("visulize.pipeline.acquire.subprocess.run")
+    def test_url_calls_ytdlp_with_worst_format(self, mock_run, tmp_path):
+        mock_run.return_value = MagicMock(returncode=0)
+        out_dir = tmp_path / "out"
+        download_lowres("https://youtube.com/watch?v=test", out_dir)
+        args = mock_run.call_args[0][0]
+        assert "worst[ext=mp4]/worst" in args
+        assert any("lowres" in str(a) for a in args)
 
 
 class TestParseVTT:

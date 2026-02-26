@@ -37,6 +37,32 @@ def download_video(source: str, output_dir: Path) -> dict:
         return {"id": local_path.stem, "title": local_path.stem, "local_path": str(local_path)}
 
 
+def download_lowres(source: str, output_dir: Path) -> dict:
+    """Download a low-resolution copy for fast scene pre-scanning."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    is_url = source.startswith("http")
+
+    if not is_url:
+        # Local file — just return it, no low-res needed
+        local_path = Path(source)
+        return {"id": local_path.stem, "title": local_path.stem, "local_path": str(local_path)}
+
+    cmd = [
+        "yt-dlp",
+        "--format", "worst[ext=mp4]/worst",
+        "--write-info-json",
+        "--merge-output-format", "mp4",
+        "-o", str(output_dir / "%(id)s_lowres.%(ext)s"),
+        source,
+    ]
+    logger.info("Downloading low-res for pre-scan: %s", source)
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    info_files = list(output_dir.glob("*.info.json"))
+    if info_files:
+        return json.loads(info_files[0].read_text())
+    return {"id": "unknown", "title": "Unknown"}
+
+
 def parse_vtt(vtt_path: Path) -> list[dict]:
     """Parse a WebVTT subtitle file into segments."""
     content = vtt_path.read_text(encoding="utf-8")
