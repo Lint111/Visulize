@@ -83,3 +83,34 @@ class TestScheduler:
         types = {t.type for t in tasks}
         assert TaskType.EXTRACT_SKILL in types
         assert all(t.status == TaskStatus.COMPLETED for t in tasks if t.type != TaskType.EXTRACT_SKILL)
+
+    def test_completing_extract_skill_spawns_abstract_knowledge(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Drive all tasks through to extract_skill
+        for _ in range(15):
+            tasks = store.load_tasks(job.id)
+            pending_or_claimed = [t for t in tasks if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)]
+            if not pending_or_claimed:
+                break
+            for t in pending_or_claimed:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"data": "x"})
+                scheduler.evaluate(job.id, t)
+
+        # Now complete extract_skill
+        tasks = store.load_tasks(job.id)
+        extract = [t for t in tasks if t.type == TaskType.EXTRACT_SKILL][0]
+        queue.claim(extract.id, job.id)
+        queue.submit_result(extract.id, job.id, result={"skill_name": "Test Skill", "steps": []})
+        new = scheduler.evaluate(job.id, extract)
+
+        assert len(new) == 1
+        assert new[0].type == TaskType.ABSTRACT_KNOWLEDGE
+        # Context should include the extract_skill result and section annotations
+        assert "skill" in new[0].context
+        assert "sections" in new[0].context
+        assert new[0].context["skill"]["skill_name"] == "Test Skill"
