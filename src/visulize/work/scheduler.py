@@ -1,0 +1,148 @@
+"""Dependency graph — spawns downstream tasks when dependencies complete."""
+
+from __future__ import annotations
+
+from visulize.storage import Storage
+from visulize.work.queue import WorkQueue
+from visulize.work.models import Task, TaskType, TaskStatus
+
+
+class Scheduler:
+    def __init__(self, queue: WorkQueue, storage: Storage):
+        self._queue = queue
+        self._storage = storage
+
+    def spawn_initial_tasks(self, job_id: str, sections: list[dict]) -> list[Task]:
+        """Create analyze_frames + summarize_transcript tasks for each section."""
+        created = []
+        for section in sections:
+            idx = section["index"]
+            t_analyze = self._queue.create_task(
+                job_id, TaskType.ANALYZE_FRAMES,
+                section_index=idx,
+                context={
+                    "frame_paths": section["frame_paths"],
+                    "transcript": section["transcript"],
+                    "section_index": idx,
+                    "timestamp_range": section["timestamp_range"],
+                },
+            )
+            t_summarize = self._queue.create_task(
+                job_id, TaskType.SUMMARIZE_TRANSCRIPT,
+                section_index=idx,
+                context={
+                    "transcript": section["transcript"],
+                    "section_index": idx,
+                    "timestamp_range": section["timestamp_range"],
+                },
+            )
+            created.extend([t_analyze, t_summarize])
+        return created
+
+    def evaluate(self, job_id: str, completed_task: Task) -> list[Task]:
+        """Check if completing this task unblocks new downstream tasks."""
+        tasks = self._storage.load_tasks(job_id)
+        spawned = []
+
+        if completed_task.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT):
+            spawned.extend(self._try_spawn_annotate(job_id, tasks, completed_task.section_index))
+        elif completed_task.type == TaskType.ANNOTATE_SECTION:
+            spawned.extend(self._try_spawn_compile(job_id, tasks))
+        elif completed_task.type == TaskType.COMPILE_SUMMARY:
+            spawned.extend(self._try_spawn_extract(job_id, tasks))
+
+        return spawned
+
+    def _try_spawn_annotate(self, job_id: str, tasks: list[Task], section_index: int) -> list[Task]:
+        """Spawn annotate_section if both analyze + summarize are done for a section."""
+        section_tasks = [t for t in tasks if t.section_index == section_index]
+        analyze_done = any(
+            t.type == TaskType.ANALYZE_FRAMES and t.status == TaskStatus.COMPLETED
+            for t in section_tasks
+        )
+        summarize_done = any(
+            t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.status == TaskStatus.COMPLETED
+            for t in section_tasks
+        )
+        already_exists = any(
+            t.type == TaskType.ANNOTATE_SECTION and t.section_index == section_index
+            for t in tasks
+        )
+        if analyze_done and summarize_done and not already_exists:
+            analyze_result = next(
+                t.result for t in section_tasks
+                if t.type == TaskType.ANALYZE_FRAMES and t.status == TaskStatus.COMPLETED
+            )
+            summarize_result = next(
+                t.result for t in section_tasks
+                if t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.status == TaskStatus.COMPLETED
+            )
+            frame_paths = next(
+                t.context.get("frame_paths", []) for t in section_tasks
+                if t.type == TaskType.ANALYZE_FRAMES
+            )
+            dep_ids = [
+                t.id for t in section_tasks
+                if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)
+                and t.status == TaskStatus.COMPLETED
+            ]
+            task = self._queue.create_task(
+                job_id, TaskType.ANNOTATE_SECTION,
+                section_index=section_index,
+                depends_on=dep_ids,
+                context={
+                    "frame_paths": frame_paths,
+                    "analysis": analyze_result,
+                    "summary": summarize_result,
+                    "section_index": section_index,
+                },
+            )
+            return [task]
+        return []
+
+    def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn compile_summary if ALL annotate_section tasks are done."""
+        annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        if not annotate_tasks:
+            return []
+        all_done = all(t.status == TaskStatus.COMPLETED for t in annotate_tasks)
+        already_exists = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+        if all_done and not already_exists:
+            sections_data = []
+            for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
+                sections_data.append({
+                    "section_index": at.section_index,
+                    "analysis": at.context.get("analysis"),
+                    "summary": at.context.get("summary"),
+                    "annotations": at.result,
+                })
+            dep_ids = [t.id for t in annotate_tasks]
+            task = self._queue.create_task(
+                job_id, TaskType.COMPILE_SUMMARY,
+                depends_on=dep_ids,
+                context={"sections": sections_data},
+            )
+            return [task]
+        return []
+
+    def _try_spawn_extract(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn extract_skill after compile_summary is done."""
+        already_exists = any(t.type == TaskType.EXTRACT_SKILL for t in tasks)
+        if already_exists:
+            return []
+        compile_task = next(
+            (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if compile_task:
+            manifest = self._storage.load_manifest(job_id) or {}
+            task = self._queue.create_task(
+                job_id, TaskType.EXTRACT_SKILL,
+                depends_on=[compile_task.id],
+                context={
+                    "summary": compile_task.result,
+                    "video_meta": manifest.get("video_meta", {}),
+                },
+            )
+            return [task]
+        return []
