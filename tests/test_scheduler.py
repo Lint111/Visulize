@@ -616,6 +616,106 @@ class TestRedistributeFrames:
         assert "frame_paths" not in subs[0]
 
 
+class TestTopicIndexIntegration:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        return store, job, queue, scheduler
+
+    def test_submit_analyze_updates_topic_index(self, tmp_path):
+        """Submitting an analyze_frames result should update the topic index."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=0,
+            context={"frame_paths": [], "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5]},
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {"techniques_observed": ["Color Ramp", "Noise Texture"]}
+        })
+        scheduler.evaluate(job.id, t)
+
+        idx = store.load_topic_index(job.id)
+        assert idx is not None
+        assert len(idx._entries) == 2
+
+    def test_submit_annotate_updates_topic_index(self, tmp_path):
+        """Submitting an annotate_section result should update the topic index."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t_a = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, section_index=0, context={
+            "frame_paths": [], "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5],
+        })
+        t_s = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, section_index=0, context={
+            "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5],
+        })
+        queue.claim(t_a.id, job.id)
+        queue.submit_result(t_a.id, job.id, result={"analysis": {"techniques_observed": ["Color Ramp"]}})
+        scheduler.evaluate(job.id, t_a)
+        queue.claim(t_s.id, job.id)
+        queue.submit_result(t_s.id, job.id, result={"summary": "things"})
+        scheduler.evaluate(job.id, t_s)
+
+        tasks = store.load_tasks(job.id)
+        annotate = next(t for t in tasks if t.type == TaskType.ANNOTATE_SECTION)
+        queue.claim(annotate.id, job.id)
+        queue.submit_result(annotate.id, job.id, result={
+            "key_techniques": ["Color Ramp for shading", "Data Transfer modifier"]
+        })
+        scheduler.evaluate(job.id, annotate)
+
+        idx = store.load_topic_index(job.id)
+        assert idx is not None
+        assert len(idx._entries) == 3
+
+    def test_topic_index_accumulates_across_sections(self, tmp_path):
+        """Topic index should accumulate techniques from multiple sections."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        for si in [0, 1]:
+            t = queue.create_task(
+                job.id, TaskType.ANALYZE_FRAMES, section_index=si,
+                context={"frame_paths": [], "transcript": "hi", "section_index": si, "timestamp_range": [si*5, (si+1)*5]},
+            )
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={
+                "analysis": {"techniques_observed": ["Distribute Points on Faces for scattering"]}
+            })
+            scheduler.evaluate(job.id, t)
+
+        idx = store.load_topic_index(job.id)
+        assert len(idx._entries) == 1
+        entry = list(idx._entries.values())[0]
+        assert set(entry["sections"]) == {0, 1}
+
+    def test_annotate_context_includes_known_topics(self, tmp_path):
+        """annotate_section task context should include known_topics from the index."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t_a = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, section_index=0, context={
+            "frame_paths": [], "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5],
+        })
+        t_s = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, section_index=0, context={
+            "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5],
+        })
+
+        queue.claim(t_a.id, job.id)
+        queue.submit_result(t_a.id, job.id, result={
+            "analysis": {"techniques_observed": ["Color Ramp", "Noise Texture"]}
+        })
+        scheduler.evaluate(job.id, t_a)
+
+        queue.claim(t_s.id, job.id)
+        queue.submit_result(t_s.id, job.id, result={"summary": "things"})
+        new = scheduler.evaluate(job.id, t_s)
+
+        assert len(new) == 1
+        assert new[0].type == TaskType.ANNOTATE_SECTION
+        assert "known_topics" in new[0].context
+        assert len(new[0].context["known_topics"]) == 2
+
+
 class TestClaimExpiry:
     def _setup(self, tmp_path):
         store = Storage(data_dir=tmp_path / "data")

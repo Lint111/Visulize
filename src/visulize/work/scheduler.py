@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from visulize.storage import Storage
+from visulize.topic_index import TopicIndex
 from visulize.work.queue import WorkQueue
 from visulize.work.models import Task, TaskType, TaskStatus
 
@@ -50,6 +51,25 @@ class Scheduler:
     def __init__(self, queue: WorkQueue, storage: Storage):
         self._queue = queue
         self._storage = storage
+
+    def _update_topic_index(self, job_id: str, completed_task: Task) -> None:
+        """Update the per-job topic index with techniques from the completed task."""
+        if completed_task.type not in (
+            TaskType.ANALYZE_FRAMES,
+            TaskType.SUMMARIZE_TRANSCRIPT,
+            TaskType.ANNOTATE_SECTION,
+        ):
+            return
+        result = completed_task.result
+        if not result:
+            return
+        idx = self._storage.load_topic_index(job_id) or TopicIndex()
+        idx.extract_and_add(
+            result,
+            task_id=completed_task.id,
+            section_index=completed_task.section_index or 0,
+        )
+        self._storage.save_topic_index(job_id, idx)
 
     def spawn_initial_tasks(self, job_id: str, sections: list[dict]) -> list[Task]:
         """Create analyze_frames + summarize_transcript tasks for each section."""
@@ -135,6 +155,7 @@ class Scheduler:
         tasks = self._storage.load_tasks(job_id)
         # Reload completed_task from storage so we have the latest result/status
         fresh = next((t for t in tasks if t.id == completed_task.id), completed_task)
+        self._update_topic_index(job_id, fresh)
         spawned = []
 
         if fresh.type == TaskType.REFINE_SCENES:
@@ -188,6 +209,8 @@ class Scheduler:
                 if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)
                 and t.status == TaskStatus.COMPLETED
             ]
+            topic_idx = self._storage.load_topic_index(job_id)
+            known_topics = topic_idx.to_compact_list() if topic_idx else []
             task = self._queue.create_task(
                 job_id, TaskType.ANNOTATE_SECTION,
                 section_index=section_index,
@@ -197,6 +220,7 @@ class Scheduler:
                     "analysis": analyze_result,
                     "summary": summarize_result,
                     "section_index": section_index,
+                    "known_topics": known_topics,
                 },
             )
             return [task]
@@ -230,11 +254,14 @@ class Scheduler:
             # sections have been analyzed, summarized, and annotated.
             self._storage.update_manifest_sections(job_id, sections_data)
 
+            topic_idx = self._storage.load_topic_index(job_id)
+            known_topics = topic_idx.to_compact_list() if topic_idx else []
+
             dep_ids = [t.id for t in annotate_tasks]
             task = self._queue.create_task(
                 job_id, TaskType.COMPILE_SUMMARY,
                 depends_on=dep_ids,
-                context={"sections": sections_data},
+                context={"sections": sections_data, "known_topics": known_topics},
             )
             return [task]
         return []
