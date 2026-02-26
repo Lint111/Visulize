@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from visulize.storage import Storage
-from visulize.work.models import Job, TaskType, TaskStatus
+from visulize.work.models import Job, JobStatus, TaskType, TaskStatus
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
 from visulize.pipeline.runner import run_pipeline
@@ -138,3 +138,72 @@ class TestEndToEnd:
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
         # analyze + summarize + annotate + compile + extract + abstract + compile_documents = 7
         assert len(all_tasks) == 7
+
+
+class TestStreamingPipeline:
+    @patch("visulize.pipeline.runner.extract_keyframes")
+    @patch("visulize.pipeline.runner.build_sections")
+    @patch("visulize.pipeline.runner.detect_scenes")
+    @patch("visulize.pipeline.runner.get_transcript")
+    @patch("visulize.pipeline.runner.download_video")
+    @patch("visulize.pipeline.runner.download_lowres")
+    def test_streaming_spawns_refine_scenes_per_chunk(
+        self, mock_lowres, mock_dl, mock_tr, mock_sc, mock_sect, mock_ex, tmp_path
+    ):
+        from visulize.pipeline.runner import run_streaming_pipeline
+
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="https://youtube.com/watch?v=test", options={"streaming": True})
+        store.save_job(job)
+
+        job_dir = store.get_job_dir(job.id)
+        (job_dir / "test.mp4").write_bytes(b"\x00")
+        (job_dir / "test_lowres.mp4").write_bytes(b"\x00")
+
+        mock_lowres.return_value = {"id": "test", "title": "Test"}
+        mock_dl.return_value = {"id": "test", "title": "Test", "duration": 120}
+        mock_tr.return_value = {
+            "language": "en",
+            "segments": [
+                {"start": 0, "end": 60, "text": "first chunk"},
+                {"start": 60, "end": 120, "text": "second chunk"},
+            ],
+        }
+        mock_sc.return_value = [(0.0, 60.0), (60.0, 120.0)]
+        mock_sect.return_value = [
+            {"index": 0, "start": 0.0, "end": 60.0, "transcript": "first chunk",
+             "dir_name": "000", "timestamp_range": [0.0, 60.0]},
+            {"index": 1, "start": 60.0, "end": 120.0, "transcript": "second chunk",
+             "dir_name": "001", "timestamp_range": [60.0, 120.0]},
+        ]
+        mock_ex.return_value = [{"path": "/f.png", "timestamp": 30.0}]
+
+        # Run streaming pipeline
+        run_streaming_pipeline(job.id, store)
+
+        # Should have 2 REFINE_SCENES tasks (one per chunk)
+        tasks = store.load_tasks(job.id)
+        assert len(tasks) == 2
+        assert all(t.type == TaskType.REFINE_SCENES for t in tasks)
+        assert {t.section_index for t in tasks} == {0, 1}
+
+        # Job should be READY
+        loaded_job = store.load_job(job.id)
+        assert loaded_job.status == JobStatus.READY
+
+        # Complete both REFINE_SCENES (no splitting)
+        for t in tasks:
+            _handle_claim_task(t.id, job.id, store)
+            r = _handle_submit_result(t.id, job.id, {
+                "sections": [{
+                    "frame_paths": t.context["frame_paths"],
+                    "transcript": t.context["transcript"],
+                    "timestamp_range": t.context["timestamp_range"],
+                }],
+            }, store)
+            # Each REFINE_SCENES spawns 2 tasks (analyze + summarize)
+            assert len(r["spawned_tasks"]) == 2
+
+        # Should now have 2 REFINE + 4 (2 analyze + 2 summarize) = 6 tasks
+        all_tasks = store.load_tasks(job.id)
+        assert len(all_tasks) == 6

@@ -193,18 +193,23 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
 
 @mcp.tool()
 async def submit_video(url_or_path: str, options: dict | None = None) -> dict:
-    """Start background video processing. Downloads, transcribes, segments, and extracts frames.
+    """Start background video processing.
 
     Args:
         url_or_path: YouTube URL or local video file path.
-        options: Optional dict with whisper_model (default "base"), max_frames (default 3), scene_threshold (default 27.0).
+        options: Optional dict with whisper_model, max_frames, scene_threshold, streaming (bool).
     """
     storage = _get_storage()
     job = Job.create(source=url_or_path, options=options)
     storage.save_job(job)
     loop = asyncio.get_event_loop()
-    loop.run_in_executor(_executor, run_pipeline, job.id, storage)
-    logger.info("Submitted video job %s: %s", job.id, url_or_path)
+    opts = options or {}
+    if opts.get("streaming", False):
+        from visulize.pipeline.runner import run_streaming_pipeline
+        loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
+    else:
+        loop.run_in_executor(_executor, run_pipeline, job.id, storage)
+    logger.info("Submitted job %s: %s (streaming=%s)", job.id, url_or_path, opts.get("streaming", False))
     return {"job_id": job.id, "status": "downloading"}
 
 
