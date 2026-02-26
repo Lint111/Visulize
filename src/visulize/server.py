@@ -104,10 +104,17 @@ def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool =
     return {"tasks": task_list, "groups": groups}
 
 
-def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
+def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: bool = False) -> dict:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
         task = queue.claim(task_id, job_id)
+        if compact:
+            return {
+                "id": task.id,
+                "type": task.type.value if hasattr(task.type, "value") else str(task.type),
+                "section_index": task.section_index,
+                "status": task.status.value,
+            }
         return task.to_dict()
 
 
@@ -307,14 +314,15 @@ async def poll_work(job_id: str, limit: int = 5, compact: bool = False, claim_ti
 
 
 @mcp.tool()
-async def claim_task(task_id: str, job_id: str) -> dict:
+async def claim_task(task_id: str, job_id: str, compact: bool = False) -> dict:
     """Claim a pending task. Returns full task payload with context.
 
     Args:
         task_id: The task ID to claim.
         job_id: The job this task belongs to.
+        compact: If true, return only id/type/section_index/status (no context payloads).
     """
-    return _handle_claim_task(task_id, job_id, _get_storage())
+    return _handle_claim_task(task_id, job_id, _get_storage(), compact=compact)
 
 
 @mcp.tool()

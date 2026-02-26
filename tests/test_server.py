@@ -12,6 +12,7 @@ from visulize.server import (
     _handle_list_jobs,
     _handle_poll_work,
     _handle_claim_task,
+    _handle_batch_claim,
     _handle_submit_result,
     _handle_fail_task,
     _handle_get_task,
@@ -199,3 +200,48 @@ class TestServerHandlers:
         result = _handle_unclaim_task(t.id, job.id, store)
         assert result["status"] == "unclaimed"
         assert result["task_id"] == t.id
+
+    def test_handle_claim_task_compact(self, tmp_path):
+        """claim_task with compact=True returns only id/type/section_index/status."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            context={"large_payload": "x" * 1000},
+            section_index=2,
+        )
+
+        result = _handle_claim_task(t.id, job.id, store, compact=True)
+
+        # Compact response has exactly these keys
+        assert result["id"] == t.id
+        assert result["type"] == "analyze_frames"
+        assert result["section_index"] == 2
+        assert result["status"] == "claimed"
+
+        # Compact response must NOT contain heavy keys
+        assert "context" not in result
+        assert "result" not in result
+        assert "depends_on" not in result
+        assert "job_id" not in result
+        assert "claimed_at" not in result
+
+    def test_handle_claim_task_full_by_default(self, tmp_path):
+        """claim_task without compact returns the full task payload (backward compat)."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            context={"payload": "data"},
+        )
+
+        result = _handle_claim_task(t.id, job.id, store)
+
+        # Full response includes context and other fields
+        assert "context" in result
+        assert result["context"]["payload"] == "data"
+        assert "depends_on" in result
