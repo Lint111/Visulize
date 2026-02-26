@@ -109,6 +109,40 @@ def _normalize_skill(skill: dict) -> dict:
     }
 
 
+def _normalize_compile_documents_result(result: dict, context: dict) -> dict | None:
+    """Try to build an export context from the compile_documents result.
+
+    Returns a dict suitable for compile_knowledge_doc/compile_skill_doc,
+    or None if the result doesn't contain usable document data.
+    """
+    if not isinstance(result, dict):
+        return None
+
+    docs = result.get("documents", {})
+    if not isinstance(docs, dict) or not docs:
+        return None
+
+    guide = docs.get("tutorial_guide", {})
+    skill_ref = docs.get("skill_reference", {})
+    knowledge = docs.get("knowledge_base", {})
+
+    # Need at least one meaningful piece
+    if not any([guide, skill_ref, knowledge]):
+        return None
+
+    overview = ""
+    if isinstance(guide, dict):
+        overview = guide.get("overview", "")
+
+    return {
+        "video_meta": context.get("video_meta", {}),
+        "summary": {"compiled_summary": overview} if overview else context.get("summary", {}),
+        "abstract": knowledge if isinstance(knowledge, dict) and knowledge else context.get("abstract", {}),
+        "skill": skill_ref if isinstance(skill_ref, dict) and skill_ref else context.get("skill", {}),
+        "sections": context.get("sections", []),
+    }
+
+
 def _normalize_abstract(abstract: dict) -> dict:
     """Normalize abstract_knowledge result into the expected shape.
 

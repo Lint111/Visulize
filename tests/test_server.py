@@ -106,6 +106,46 @@ class TestServerHandlers:
         assert "instructions" in result["files"]
         assert "skill" in result["files"]
 
+    def test_export_prefers_compile_documents_result(self, tmp_path):
+        """export_artifacts should use compile_documents result over context when available."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [
+            Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=[])
+        ]
+        store.save_manifest(job.id, sections, {"title": "Test", "url": ""})
+
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id,
+            TaskType.COMPILE_DOCUMENTS,
+            context={
+                "video_meta": {"title": "Context Title", "url": ""},
+                "summary": {"compiled_summary": "Context summary"},
+                "abstract": {},
+                "skill": {},
+                "sections": [],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "documents": {
+                "tutorial_guide": {"overview": "Result overview from agent"},
+                "skill_reference": {"skill_name": "Result Skill"},
+                "knowledge_base": {
+                    "core_principles": [
+                        {"name": "Result Principle", "description": "From result"}
+                    ]
+                },
+            },
+        })
+
+        result = _handle_export_artifacts(job.id, store)
+        knowledge_text = Path(result["files"]["summary"]).read_text()
+        assert "Result overview from agent" in knowledge_text
+        assert "Result Principle" in knowledge_text
+
     def test_handle_unclaim_task(self, tmp_path):
         store = self._setup(tmp_path)
         job = Job.create(source="test.mp4")

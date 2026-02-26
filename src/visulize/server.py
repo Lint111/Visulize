@@ -183,8 +183,15 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
         None,
     )
     if compile_docs_task:
-        from visulize.export.documents import compile_knowledge_doc, compile_skill_doc
+        from visulize.export.documents import compile_knowledge_doc, compile_skill_doc, _normalize_compile_documents_result
         ctx = compile_docs_task.context
+        # Try using the agent's synthesized result first
+        if compile_docs_task.result:
+            result_ctx = _normalize_compile_documents_result(
+                compile_docs_task.result, ctx
+            )
+            if result_ctx is not None:
+                ctx = result_ctx
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
         return {

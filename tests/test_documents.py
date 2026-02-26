@@ -696,6 +696,65 @@ class TestCompileSkillDoc:
         assert "https://youtube.com/v123" in text
 
 
+class TestNormalizeCompileDocumentsResult:
+    def test_documents_shape(self):
+        """Standard compile_documents result with documents key."""
+        from visulize.export.documents import _normalize_compile_documents_result
+
+        result = {
+            "documents": {
+                "tutorial_guide": {"overview": "Guide overview", "sections": []},
+                "skill_reference": {"skill_name": "Test", "skill_tree": {"core_skills": []}},
+                "knowledge_base": {"core_principles": [{"name": "P1"}]},
+            }
+        }
+        ctx = _normalize_compile_documents_result(result, {"video_meta": {"title": "T"}})
+        assert ctx["summary"]["compiled_summary"] == "Guide overview"
+        assert ctx["skill"]["skill_name"] == "Test"
+        assert len(ctx["abstract"]["core_principles"]) == 1
+        assert ctx["video_meta"]["title"] == "T"
+
+    def test_empty_result_returns_none(self):
+        from visulize.export.documents import _normalize_compile_documents_result
+
+        assert _normalize_compile_documents_result({}, {}) is None
+        assert _normalize_compile_documents_result({"status": "complete"}, {}) is None
+
+    def test_partial_result_uses_context_fallback(self):
+        """If result only has some fields, others fall back to context."""
+        from visulize.export.documents import _normalize_compile_documents_result
+
+        result = {
+            "documents": {
+                "tutorial_guide": {"overview": "From result"},
+            }
+        }
+        context = {
+            "video_meta": {"title": "From context"},
+            "abstract": {"core_principles": [{"name": "Context P"}]},
+            "skill": {"skill_name": "Context Skill"},
+            "sections": [{"section_index": 0}],
+        }
+        ctx = _normalize_compile_documents_result(result, context)
+        assert ctx["summary"]["compiled_summary"] == "From result"
+        assert ctx["abstract"]["core_principles"][0]["name"] == "Context P"
+        assert ctx["skill"]["skill_name"] == "Context Skill"
+        assert len(ctx["sections"]) == 1
+
+    def test_non_dict_result_returns_none(self):
+        from visulize.export.documents import _normalize_compile_documents_result
+
+        assert _normalize_compile_documents_result("string", {}) is None
+        assert _normalize_compile_documents_result(42, {}) is None
+        assert _normalize_compile_documents_result(None, {}) is None
+
+    def test_empty_documents_returns_none(self):
+        from visulize.export.documents import _normalize_compile_documents_result
+
+        assert _normalize_compile_documents_result({"documents": {}}, {}) is None
+        assert _normalize_compile_documents_result({"documents": "not a dict"}, {}) is None
+
+
 class TestRenderAnnotatedFrames:
     def test_empty_sections(self, tmp_path):
         result = _render_annotated_frames([], tmp_path / "out")
