@@ -587,6 +587,22 @@ class TestRedistributeFrames:
         assert subs[0]["frame_paths"] == ["/x.png"]
         assert subs[1]["frame_paths"] == ["/y.png"]
 
+    def test_fills_only_empty_subsections(self):
+        """When some sub-sections have frames and others don't, only fill the empty ones."""
+        subs = [
+            {"frame_paths": ["/x.png"]},
+            {"frame_paths": ["/y.png"]},
+            {},                              # missing frames
+            {"frame_paths": ["/z.png"]},
+        ]
+        _redistribute_frames(subs, ["/a.png", "/b.png", "/c.png"])
+        # Sub-sections that already had frames must be untouched
+        assert subs[0]["frame_paths"] == ["/x.png"]
+        assert subs[1]["frame_paths"] == ["/y.png"]
+        assert subs[3]["frame_paths"] == ["/z.png"]
+        # The empty sub-section (index 2) should now have a frame
+        assert len(subs[2]["frame_paths"]) == 1
+
     def test_noop_when_no_parent_frames(self):
         subs = [{}, {}]
         _redistribute_frames(subs, [])

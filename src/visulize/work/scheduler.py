@@ -12,33 +12,38 @@ def _redistribute_frames(sub_sections: list[dict], parent_frames: list[str]) -> 
 
     When a refine_scenes agent doesn't propagate frame_paths to sub-sections,
     this evenly distributes the parent chunk's frames.  Modifies sub-sections
-    in place.
+    in place.  Sub-sections that already have frames are left untouched;
+    only empty ones receive frames from the parent pool.
     """
     if not parent_frames:
         return
 
-    # Check if any sub-section already has frames
-    any_have_frames = any(s.get("frame_paths") for s in sub_sections)
-    if any_have_frames:
-        return  # Agent already distributed them
+    # Find which sub-sections need frames
+    empty_indices = [i for i, s in enumerate(sub_sections) if not s.get("frame_paths")]
+    if not empty_indices:
+        return  # All sub-sections already have frames
 
     n_subs = len(sub_sections)
     n_frames = len(parent_frames)
 
-    if n_subs <= n_frames:
-        # More frames than sub-sections: assign ~evenly
-        for i, sub in enumerate(sub_sections):
-            # Pick frames proportionally
-            start = i * n_frames // n_subs
-            end = (i + 1) * n_frames // n_subs
-            sub["frame_paths"] = parent_frames[start:end]
+    if not any(s.get("frame_paths") for s in sub_sections):
+        # No sub-section has frames — full redistribution across all
+        if n_subs <= n_frames:
+            for i, sub in enumerate(sub_sections):
+                start = i * n_frames // n_subs
+                end = (i + 1) * n_frames // n_subs
+                sub["frame_paths"] = parent_frames[start:end]
+        else:
+            for i, sub in enumerate(sub_sections):
+                if i < n_frames:
+                    sub["frame_paths"] = [parent_frames[i]]
+                else:
+                    sub["frame_paths"] = []
     else:
-        # More sub-sections than frames: each gets at most 1
-        for i, sub in enumerate(sub_sections):
-            if i < n_frames:
-                sub["frame_paths"] = [parent_frames[i]]
-            else:
-                sub["frame_paths"] = []
+        # Partial — only fill empty sub-sections with nearest proportional frame
+        for i in empty_indices:
+            frame_idx = min(i * n_frames // n_subs, n_frames - 1)
+            sub_sections[i]["frame_paths"] = [parent_frames[frame_idx]]
 
 
 class Scheduler:
