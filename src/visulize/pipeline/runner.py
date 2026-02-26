@@ -39,6 +39,11 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
         logger.info("[%s] Downloading: %s", job_id, job.source)
         info = download_video(job.source, job_dir)
 
+        # Label the job directory with the video title
+        title = info.get("title", "")
+        if title:
+            job_dir = storage.set_job_label(job_id, title)
+
         # Find video file
         video_path = _find_video(job_dir, job.source)
         if video_path is None:
@@ -175,6 +180,12 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         storage.save_job(job)
         logger.info("[%s] Downloading full-res: %s", job_id, job.source)
         info = download_video(job.source, job_dir)
+
+        # Label the job directory with the video title
+        title = info.get("title", lowres_info.get("title", ""))
+        if title:
+            job_dir = storage.set_job_label(job_id, title)
+
         video_path = _find_video(job_dir, job.source)
         if video_path is None:
             raise FileNotFoundError(f"No full-res video found in {job_dir}")
