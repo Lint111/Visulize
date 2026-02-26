@@ -17,6 +17,9 @@ from visulize.export.documents import (
     _normalize_compiled_summary,
     _normalize_skill,
     _normalize_abstract,
+    _unwrap_summary,
+    _timestamp_label,
+    _get_summary_text,
 )
 
 
@@ -309,6 +312,75 @@ class TestNormalizeSkill:
     def test_empty(self):
         assert _normalize_skill({}) == {}
         assert _normalize_skill(None) == {}
+
+    def test_core_techniques_format(self):
+        """compile_documents skill_reference uses core_techniques, not skill_tree."""
+        result = _normalize_skill({
+            "skill_name": "Anime-Style Grass Creation",
+            "category": "3D Art",
+            "difficulty": "intermediate",
+            "core_techniques": [
+                {
+                    "name": "Vertex Mask Painting",
+                    "steps": ["Create Color Attribute", "Paint mask"],
+                },
+                {
+                    "name": "Geometry Nodes Scattering",
+                    "steps": ["Distribute Points", "Instance on Points"],
+                },
+            ],
+            "optimization_techniques": ["Gradient map density", "Billboard grass"],
+        })
+        assert result["skill_name"] == "Anime-Style Grass Creation"
+        assert result["difficulty"] == "intermediate"
+        # core_techniques should be converted to skill_tree.core_skills
+        tree = result.get("skill_tree", {})
+        assert len(tree["core_skills"]) == 2
+        assert tree["core_skills"][0]["name"] == "Vertex Mask Painting"
+        assert tree["core_skills"][0]["techniques"] == [
+            "Create Color Attribute", "Paint mask"
+        ]
+        assert tree["core_skills"][1]["name"] == "Geometry Nodes Scattering"
+        assert tree["core_skills"][1]["techniques"] == [
+            "Distribute Points", "Instance on Points"
+        ]
+        # optimization_techniques should map to skill_tree.optimization_skills
+        assert len(tree["optimization_skills"]) == 2
+        assert tree["optimization_skills"][0]["name"] == "Gradient map density"
+        assert tree["optimization_skills"][1]["name"] == "Billboard grass"
+
+    def test_core_techniques_end_to_end(self, tmp_path):
+        """skill.md should render Skill Breakdown (not 'No steps extracted') for core_techniques format."""
+        context = {
+            "video_meta": {"title": "Grass Tutorial"},
+            "summary": {"compiled_summary": "A tutorial on grass."},
+            "abstract": {},
+            "skill": {
+                "skill_name": "Anime-Style Grass Creation",
+                "category": "3D Art",
+                "difficulty": "intermediate",
+                "core_techniques": [
+                    {
+                        "name": "Vertex Mask Painting",
+                        "steps": ["Create Color Attribute", "Paint mask"],
+                    },
+                    {
+                        "name": "Geometry Nodes Scattering",
+                        "steps": ["Distribute Points", "Instance on Points"],
+                    },
+                ],
+                "optimization_techniques": ["Gradient map density", "Billboard grass"],
+            },
+            "sections": [],
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Skill Breakdown" in text
+        assert "Vertex Mask Painting" in text
+        assert "Geometry Nodes Scattering" in text
+        assert "Create Color Attribute" in text
+        assert "Gradient map density" in text
+        assert "No steps extracted." not in text
 
 
 class TestNormalizeAbstract:
@@ -753,6 +825,102 @@ class TestNormalizeCompileDocumentsResult:
 
         assert _normalize_compile_documents_result({"documents": {}}, {}) is None
         assert _normalize_compile_documents_result({"documents": "not a dict"}, {}) is None
+
+
+class TestUnwrapSummary:
+    """Tests for _unwrap_summary handling of double-nested summary dicts."""
+
+    def test_double_nested_summary_unwraps(self):
+        """summarize_transcript wraps result: {summary: {summary: {text, timestamp_range, key_points}}}."""
+        section = {
+            "summary": {
+                "summary": {
+                    "text": "foo",
+                    "timestamp_range": [10, 20],
+                    "key_points": ["kp1"],
+                }
+            }
+        }
+        result = _unwrap_summary(section)
+        assert result.get("text") == "foo"
+        assert result.get("timestamp_range") == [10, 20]
+        assert result.get("key_points") == ["kp1"]
+
+    def test_double_nested_timestamp_label(self):
+        """_timestamp_label should return a timestamp string from double-nested summary."""
+        section = {
+            "summary": {
+                "summary": {
+                    "text": "foo",
+                    "timestamp_range": [10, 20],
+                    "key_points": ["kp1"],
+                }
+            }
+        }
+        label = _timestamp_label(section)
+        assert label == "0:10\u20130:20"
+
+    def test_double_nested_get_summary_text(self):
+        """_get_summary_text should return text from double-nested summary."""
+        section = {
+            "summary": {
+                "summary": {
+                    "text": "foo",
+                    "timestamp_range": [10, 20],
+                    "key_points": ["kp1"],
+                }
+            }
+        }
+        assert _get_summary_text(section) == "foo"
+
+    def test_double_nested_key_points_in_knowledge_doc(self, tmp_path):
+        """End-to-end: key_points from double-nested summary render in knowledge.md."""
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {},
+            "abstract": {},
+            "sections": [
+                {
+                    "section_index": 0,
+                    "keyframe_paths": [],
+                    "analysis": {},
+                    "summary": {
+                        "summary": {
+                            "text": "Section about nodes",
+                            "timestamp_range": [60, 120],
+                            "key_points": ["point A", "point B"],
+                        }
+                    },
+                }
+            ],
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "1:00\u20132:00" in text
+        assert "point A" in text
+        assert "point B" in text
+
+    def test_flat_summary_still_works(self):
+        """Non-nested summary (direct keys) must not regress."""
+        section = {
+            "summary": {
+                "summary": "Introduction to anime grass workflow.",
+                "key_points": ["5-step pipeline", "UE-inspired painting"],
+                "timestamp_range": [0, 180],
+            }
+        }
+        result = _unwrap_summary(section)
+        assert result.get("timestamp_range") == [0, 180]
+        assert result.get("key_points") == ["5-step pipeline", "UE-inspired painting"]
+        assert _get_summary_text(section) == "Introduction to anime grass workflow."
+        assert _timestamp_label(section) == "0:00\u20133:00"
+
+    def test_empty_summary(self):
+        """Empty or missing summary should not crash."""
+        assert _unwrap_summary({}) == {}
+        assert _unwrap_summary({"summary": "not a dict"}) == {}
+        assert _timestamp_label({}) == ""
+        assert _get_summary_text({}) == ""
 
 
 class TestRenderAnnotatedFrames:

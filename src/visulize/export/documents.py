@@ -72,8 +72,44 @@ def _normalize_skill(skill: dict) -> dict:
     if not isinstance(skill, dict):
         return {}
 
-    # Already in expected format
-    if skill.get("skill_name") or skill.get("skill_tree"):
+    # Already in expected format (has skill_tree with core_skills)
+    if skill.get("skill_tree"):
+        return skill
+
+    # compile_documents skill_reference format — has core_techniques list
+    core_techniques = skill.get("core_techniques", [])
+    if core_techniques and isinstance(core_techniques, list):
+        core_skills = []
+        for i, ct in enumerate(core_techniques):
+            core_skills.append({
+                "id": f"s{i+1}",
+                "name": ct.get("name", f"Technique {i+1}"),
+                "description": ct.get("description", ""),
+                "techniques": ct.get("steps", []),
+                "section_refs": [],
+            })
+
+        opt_raw = skill.get("optimization_techniques", [])
+        opt_skills = []
+        for item in opt_raw:
+            if isinstance(item, str):
+                opt_skills.append({"name": item, "description": "", "techniques": []})
+            elif isinstance(item, dict):
+                opt_skills.append({
+                    "name": item.get("name", "Unnamed"),
+                    "description": item.get("description", ""),
+                    "techniques": item.get("steps", []),
+                })
+
+        skill = dict(skill)  # shallow copy to avoid mutating the original
+        skill["skill_tree"] = {
+            "core_skills": core_skills,
+            "optimization_skills": opt_skills,
+        }
+        return skill
+
+    # Has skill_name but no core_techniques and no skill_tree — pass through
+    if skill.get("skill_name"):
         return skill
 
     # Flat skills list — convert to expected structure
@@ -264,17 +300,34 @@ def _unwrap_analysis(section: dict) -> dict:
 
 
 def _unwrap_summary(section: dict) -> dict:
-    """Extract summary dict, unwrapping nested result wrapper if present."""
+    """Extract summary dict, unwrapping nested result wrapper if present.
+
+    The summarize_transcript agent sometimes wraps its result as::
+
+        {"summary": {"summary": {"text": "...", "timestamp_range": [...], "key_points": [...]}}}
+
+    When we detect that ``section["summary"]`` is a dict whose ``"summary"``
+    value is itself a dict, we return the *inner* dict so that
+    ``timestamp_range`` and ``key_points`` are accessible at the top level.
+    """
     sec_summary = section.get("summary", {})
     if not isinstance(sec_summary, dict):
         return {}
+    # Unwrap double nesting from result wrapper
+    inner = sec_summary.get("summary")
+    if isinstance(inner, dict):
+        return inner
     return sec_summary
 
 
 def _get_summary_text(section: dict) -> str:
-    """Get the summary prose for a section, handling nested dicts."""
+    """Get the summary prose for a section, handling nested dicts.
+
+    After ``_unwrap_summary`` handles double-nesting, the text lives at
+    ``"text"`` (or ``"summary"`` when the value is a plain string).
+    """
     sec_summary = _unwrap_summary(section)
-    text = sec_summary.get("summary", sec_summary.get("text", ""))
+    text = sec_summary.get("text", sec_summary.get("summary", ""))
     if isinstance(text, dict):
         text = text.get("text", "")
     return text or ""
