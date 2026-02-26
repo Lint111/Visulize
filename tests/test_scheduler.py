@@ -463,6 +463,23 @@ class TestScheduler:
         assert "result_schema" in analyze.context
         assert "analysis" in analyze.context["result_schema"]
 
+    def test_annotate_section_schema_has_prompt(self, tmp_path):
+        """Schemas for analytical tasks should include a _prompt directive."""
+        from visulize.work.schemas import get_schema
+        schema = get_schema("annotate_section")
+        assert "_prompt" in schema
+        assert "key_techniques" in schema["_prompt"].lower() or "analytical" in schema["_prompt"].lower()
+
+    def test_extract_skill_schema_has_prompt(self, tmp_path):
+        from visulize.work.schemas import get_schema
+        schema = get_schema("extract_skill")
+        assert "_prompt" in schema
+
+    def test_abstract_knowledge_schema_has_prompt(self, tmp_path):
+        from visulize.work.schemas import get_schema
+        schema = get_schema("abstract_knowledge")
+        assert "_prompt" in schema
+
 
 class TestRedistributeFrames:
     def test_even_distribution(self):

@@ -54,6 +54,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
     },
     TaskType.ANNOTATE_SECTION: {
         "_description": "Combine analysis + summary into annotated section data.",
+        "_prompt": (
+            "Combine the visual analysis and transcript summary into a structured annotation. "
+            "Extract CONCRETE key_techniques — specific tool operations, settings, or methods taught. "
+            "Provide an analytical section_title (5-8 words) that captures WHAT is taught, not 'The speaker discusses...' "
+            "Do NOT just describe what happens — extract the actionable knowledge."
+        ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
         "annotations": [
@@ -66,10 +72,22 @@ RESULT_SCHEMAS: dict[str, dict] = {
     },
     TaskType.COMPILE_SUMMARY: {
         "_description": "Synthesize all sections into a coherent overview.",
+        "_prompt": (
+            "Synthesize ALL section annotations into a coherent multi-paragraph overview. "
+            "Structure: (1) what the video teaches and why, (2) the progression of topics, "
+            "(3) key techniques and tools used. Be analytical, not descriptive — "
+            "explain WHY techniques are used, not just THAT they are used."
+        ),
         "compiled_summary": "Multi-paragraph overview of the entire video content...",
     },
     TaskType.EXTRACT_SKILL: {
         "_description": "Extract actionable skills from the compiled summary.",
+        "_prompt": (
+            "Extract a structured skill tree from the compiled summary. "
+            "Each core_skill should be a distinct learnable capability with specific techniques. "
+            "List concrete steps (not vague descriptions). "
+            "transferable_concepts should be tool-agnostic principles that apply beyond this specific software."
+        ),
         "skill_name": "Name of the primary skill taught",
         "skill_category": "Category (e.g., 3D Art, Programming)",
         "difficulty": "beginner|intermediate|advanced",
@@ -98,6 +116,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
     },
     TaskType.ABSTRACT_KNOWLEDGE: {
         "_description": "Extract tool-agnostic principles from the specific skill.",
+        "_prompt": (
+            "Extract tool-agnostic principles from the specific skills. "
+            "Each core_principle should describe a general technique or pattern, NOT a tool-specific operation. "
+            "Provide evidence linking each principle to specific sections. "
+            "design_patterns should be reusable approaches. "
+            "optimization_strategies should include explicit tradeoffs."
+        ),
         "core_principles": [
             {
                 "name": "Principle name",
