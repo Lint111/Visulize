@@ -50,6 +50,8 @@ class Scheduler:
             spawned.extend(self._try_spawn_compile(job_id, tasks))
         elif completed_task.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract(job_id, tasks))
+        elif completed_task.type == TaskType.EXTRACT_SKILL:
+            spawned.extend(self._try_spawn_abstract(job_id, tasks))
 
         return spawned
 
@@ -146,3 +148,43 @@ class Scheduler:
             )
             return [task]
         return []
+
+    def _try_spawn_abstract(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn abstract_knowledge after extract_skill is done."""
+        already_exists = any(t.type == TaskType.ABSTRACT_KNOWLEDGE for t in tasks)
+        if already_exists:
+            return []
+        extract_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_SKILL and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not extract_task:
+            return []
+
+        # Gather all section annotations for evidence linking
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_with_evidence = []
+        for at in annotate_tasks:
+            sections_with_evidence.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "timestamp_range": at.context.get("summary", {}).get("timestamp_range"),
+                "annotations": at.result,
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+            })
+
+        manifest = self._storage.load_manifest(job_id) or {}
+        task = self._queue.create_task(
+            job_id, TaskType.ABSTRACT_KNOWLEDGE,
+            depends_on=[extract_task.id],
+            context={
+                "skill": extract_task.result,
+                "sections": sections_with_evidence,
+                "video_meta": manifest.get("video_meta", {}),
+            },
+        )
+        return [task]

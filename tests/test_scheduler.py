@@ -89,10 +89,14 @@ class TestScheduler:
         sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
         scheduler.spawn_initial_tasks(job.id, sections)
 
-        # Drive all tasks through to extract_skill
+        # Drive all tasks through to extract_skill (but don't complete it)
         for _ in range(15):
             tasks = store.load_tasks(job.id)
-            pending_or_claimed = [t for t in tasks if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)]
+            pending_or_claimed = [
+                t for t in tasks
+                if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                and t.type != TaskType.EXTRACT_SKILL
+            ]
             if not pending_or_claimed:
                 break
             for t in pending_or_claimed:
