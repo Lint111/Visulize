@@ -194,6 +194,36 @@ RESULT_SCHEMAS: dict[str, dict] = {
             ],
         },
     },
+    TaskType.CONSOLIDATE_TOPICS: {
+        "_description": "Consolidate the auto-matched topic index — merge semantically identical topics the heuristics missed.",
+        "_prompt": (
+            "Review the auto-matched topic index. For each entry, decide if it should be "
+            "merged with another topic (semantically identical but different wording). "
+            "Assign a category to each: 'node' (specific tool/node name), 'modifier' "
+            "(processing step), 'technique' (method/approach), 'workflow' (multi-step process), "
+            "'principle' (abstract concept). Return the consolidated index."
+        ),
+        "auto_matched_index": "dict — the heuristic-matched topic index entries",
+        "unmatched_techniques": ["technique strings that created brand-new topics"],
+        "all_sections": [
+            {
+                "section_index": 0,
+                "section_title": "Title for context",
+                "techniques": ["technique list for context"],
+            }
+        ],
+        "consolidated_index": {
+            "<canonical_name>": {
+                "category": "node|modifier|technique|workflow|principle",
+                "variants": ["variant 1", "variant 2"],
+                "sections": [0, 1],
+                "merged_from": [],
+            }
+        },
+        "merge_log": [
+            {"merged": ["topic_a", "topic_b"], "into": "canonical", "reason": "semantically identical"}
+        ],
+    },
     TaskType.COMPILE_DOCUMENTS: {
         "_description": (
             "Final compilation stage. The server generates documents from "

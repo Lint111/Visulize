@@ -488,6 +488,13 @@ class TestScheduler:
         assert "skill" in schema
         assert "abstract" in schema
 
+    def test_consolidate_topics_schema_exists(self, tmp_path):
+        from visulize.work.schemas import get_schema
+        schema = get_schema("consolidate_topics")
+        assert schema is not None
+        assert "_prompt" in schema
+        assert "auto_matched_index" in schema
+
     def test_compile_summary_spawns_extract_knowledge(self, tmp_path):
         """Completing compile_summary should spawn extract_knowledge (merged task)."""
         store, job, queue, scheduler = self._setup(tmp_path)
