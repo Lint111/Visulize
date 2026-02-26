@@ -92,6 +92,13 @@ def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
         return task.to_dict()
 
 
+def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage) -> list[dict]:
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        claimed = queue.batch_claim(task_ids, job_id)
+        return [t.to_dict() for t in claimed]
+
+
 def _handle_submit_result(
     task_id: str, job_id: str, result: dict, storage: Storage
 ) -> dict:
@@ -239,6 +246,20 @@ async def claim_task(task_id: str, job_id: str) -> dict:
         job_id: The job this task belongs to.
     """
     return _handle_claim_task(task_id, job_id, _get_storage())
+
+
+@mcp.tool()
+async def batch_claim_tasks(task_ids: list[str], job_id: str) -> list[dict]:
+    """Claim multiple pending tasks atomically. Returns claimed task payloads.
+
+    Use for batch processing -- claim several tasks at once, then dispatch
+    sub-agents to process them in parallel.
+
+    Args:
+        task_ids: List of task IDs to claim.
+        job_id: The job these tasks belong to.
+    """
+    return _handle_batch_claim(task_ids, job_id, _get_storage())
 
 
 @mcp.tool()

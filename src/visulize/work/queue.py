@@ -53,6 +53,20 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    def batch_claim(self, task_ids: list[str], job_id: str) -> list[Task]:
+        """Claim multiple tasks atomically. Skips tasks that don't exist."""
+        if not task_ids:
+            return []
+        tasks = self._storage.load_tasks(job_id)
+        claimed = []
+        id_set = set(task_ids)
+        for t in tasks:
+            if t.id in id_set:
+                t.claim()
+                claimed.append(t)
+        self._storage.save_tasks(job_id, tasks)
+        return claimed
+
     def submit_result(self, task_id: str, job_id: str, result: dict) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
