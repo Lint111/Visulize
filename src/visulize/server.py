@@ -1,20 +1,298 @@
-"""Visulize MCP server entry point."""
+"""Visulize MCP server -- 12 tools for video-to-knowledge processing."""
 
+from __future__ import annotations
+
+import os
 import sys
 import logging
+import concurrent.futures
+import asyncio
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+
+from visulize.storage import Storage
+from visulize.work.models import Job, JobStatus, TaskType, TaskStatus
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
+from visulize.pipeline.runner import run_pipeline
+from visulize.pipeline.annotate import draw_annotations
+from visulize.pipeline.ocr import extract_text
+from visulize.export.summary import compile_summary
+from visulize.export.instructions import compile_instructions
+from visulize.export.skill import compile_skill
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 logger = logging.getLogger("visulize")
 
 mcp = FastMCP("visulize")
+_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+
+DATA_DIR = Path(os.environ.get("VISULIZE_DATA_DIR", "./data"))
+
+
+def _get_storage() -> Storage:
+    return Storage(data_dir=DATA_DIR)
+
+
+# --- Handler Logic (testable without MCP transport) ---
+
+
+def _handle_get_job_status(job_id: str, storage: Storage) -> dict:
+    job = storage.load_job(job_id)
+    if job is None:
+        return {"error": f"Job {job_id} not found"}
+    queue = WorkQueue(storage)
+    counts = queue.get_counts(job_id)
+    return {
+        "job_id": job.id,
+        "status": str(job.status),
+        "progress": job.progress,
+        "error": job.error,
+        "tasks": counts,
+    }
+
+
+def _handle_list_jobs(storage: Storage) -> list[dict]:
+    jobs = storage.list_jobs()
+    return [
+        {
+            "job_id": j.id,
+            "source": j.source,
+            "status": str(j.status),
+            "progress": j.progress,
+        }
+        for j in jobs
+    ]
+
+
+def _handle_poll_work(job_id: str, limit: int, storage: Storage) -> list[dict]:
+    queue = WorkQueue(storage)
+    tasks = queue.poll(job_id, limit=limit)
+    return [t.to_dict() for t in tasks]
+
+
+def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
+    queue = WorkQueue(storage)
+    task = queue.claim(task_id, job_id)
+    return task.to_dict()
+
+
+def _handle_submit_result(
+    task_id: str, job_id: str, result: dict, storage: Storage
+) -> dict:
+    queue = WorkQueue(storage)
+    task = queue.submit_result(task_id, job_id, result=result)
+    scheduler = Scheduler(queue, storage)
+    new_tasks = scheduler.evaluate(job_id, task)
+    return {
+        "status": "completed",
+        "task_id": task_id,
+        "spawned_tasks": [t.id for t in new_tasks],
+    }
+
+
+def _handle_fail_task(
+    task_id: str, job_id: str, reason: str, storage: Storage
+) -> dict:
+    queue = WorkQueue(storage)
+    queue.fail(task_id, job_id, reason=reason)
+    return {"status": "failed", "task_id": task_id}
+
+
+def _handle_get_task(task_id: str, job_id: str, storage: Storage) -> dict:
+    queue = WorkQueue(storage)
+    task = queue.get_task(task_id, job_id)
+    if task is None:
+        return {"error": f"Task {task_id} not found"}
+    return task.to_dict()
+
+
+def _handle_get_manifest(job_id: str, storage: Storage) -> dict:
+    manifest = storage.load_manifest(job_id)
+    if manifest is None:
+        return {"error": f"Manifest for job {job_id} not found"}
+    return manifest
+
+
+def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
+    job_dir = storage.get_job_dir(job_id)
+    output_dir = job_dir / "output"
+    output_dir.mkdir(exist_ok=True)
+
+    manifest = storage.load_manifest(job_id) or {}
+    video_meta = manifest.get("video_meta", {})
+    tasks = storage.load_tasks(job_id)
+
+    compile_task = next(
+        (
+            t
+            for t in tasks
+            if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED
+        ),
+        None,
+    )
+    sections_data = compile_task.context.get("sections", []) if compile_task else []
+
+    summary_text = ""
+    if compile_task and compile_task.result:
+        summary_text = compile_task.result.get("compiled_summary", "")
+
+    summary_path = compile_summary(
+        sections_data, video_meta, output_dir / "summary.md"
+    )
+    instructions_path = compile_instructions(
+        sections_data, video_meta, output_dir / "instructions.md"
+    )
+    skill_path = compile_skill(
+        sections_data, video_meta, summary_text, output_dir / "skill.md"
+    )
+
+    return {
+        "files": {
+            "summary": str(summary_path),
+            "instructions": str(instructions_path),
+            "skill": str(skill_path),
+        }
+    }
+
+
+# --- MCP Tool Definitions ---
 
 
 @mcp.tool()
-async def ping() -> str:
-    """Check if the Visulize server is running."""
-    return "visulize v0.1.0 — ok"
+async def submit_video(url_or_path: str, options: dict | None = None) -> dict:
+    """Start background video processing. Downloads, transcribes, segments, and extracts frames.
+
+    Args:
+        url_or_path: YouTube URL or local video file path.
+        options: Optional dict with whisper_model (default "base"), max_frames (default 3), scene_threshold (default 27.0).
+    """
+    storage = _get_storage()
+    job = Job.create(source=url_or_path, options=options)
+    storage.save_job(job)
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(_executor, run_pipeline, job.id, storage)
+    logger.info("Submitted video job %s: %s", job.id, url_or_path)
+    return {"job_id": job.id, "status": "downloading"}
+
+
+@mcp.tool()
+async def get_job_status(job_id: str) -> dict:
+    """Check video processing progress.
+
+    Args:
+        job_id: The job ID returned by submit_video.
+    """
+    return _handle_get_job_status(job_id, _get_storage())
+
+
+@mcp.tool()
+async def list_jobs() -> list[dict]:
+    """List all tracked video processing jobs with status."""
+    return _handle_list_jobs(_get_storage())
+
+
+@mcp.tool()
+async def poll_work(job_id: str, limit: int = 5) -> list[dict]:
+    """Get pending tasks ready for the agent to work on.
+
+    Returns tasks whose dependencies are satisfied. Does NOT auto-claim.
+
+    Args:
+        job_id: The job ID.
+        limit: Max number of tasks to return (default 5).
+    """
+    return _handle_poll_work(job_id, limit, _get_storage())
+
+
+@mcp.tool()
+async def claim_task(task_id: str, job_id: str) -> dict:
+    """Claim a pending task. Returns full task payload with context.
+
+    Args:
+        task_id: The task ID to claim.
+        job_id: The job this task belongs to.
+    """
+    return _handle_claim_task(task_id, job_id, _get_storage())
+
+
+@mcp.tool()
+async def submit_result(task_id: str, job_id: str, result: dict) -> dict:
+    """Submit completed work for a claimed task. May spawn downstream tasks.
+
+    Args:
+        task_id: The task ID.
+        job_id: The job ID.
+        result: The agent's output -- structure depends on task type.
+    """
+    return _handle_submit_result(task_id, job_id, result, _get_storage())
+
+
+@mcp.tool()
+async def fail_task(task_id: str, job_id: str, reason: str) -> dict:
+    """Report that a claimed task could not be completed.
+
+    Args:
+        task_id: The task ID.
+        job_id: The job ID.
+        reason: Why the task failed.
+    """
+    return _handle_fail_task(task_id, job_id, reason, _get_storage())
+
+
+@mcp.tool()
+async def get_task(task_id: str, job_id: str) -> dict:
+    """Get full details of a specific task.
+
+    Args:
+        task_id: The task ID.
+        job_id: The job ID.
+    """
+    return _handle_get_task(task_id, job_id, _get_storage())
+
+
+@mcp.tool()
+async def get_manifest(job_id: str) -> dict:
+    """Get the video manifest -- sections, timestamps, frame paths.
+
+    Args:
+        job_id: The job ID.
+    """
+    return _handle_get_manifest(job_id, _get_storage())
+
+
+@mcp.tool()
+async def annotate_frame(frame_path: str, annotations: list[dict]) -> dict:
+    """Draw bounding boxes, arrows, highlights, and labels on a frame.
+
+    Args:
+        frame_path: Absolute path to the frame image.
+        annotations: List of annotation dicts. Each has "type" (box/arrow/highlight), coordinates, optional "label" and "color".
+    """
+    output = draw_annotations(Path(frame_path), annotations)
+    return {"annotated_path": str(output)}
+
+
+@mcp.tool()
+async def run_ocr(frame_path: str) -> dict:
+    """Run OCR on a video frame to extract visible text.
+
+    Args:
+        frame_path: Absolute path to the frame image.
+    """
+    regions = extract_text(Path(frame_path))
+    return {"regions": regions}
+
+
+@mcp.tool()
+async def export_artifacts(job_id: str) -> dict:
+    """Compile all completed results into summary.md, instructions.md, and skill.md.
+
+    Args:
+        job_id: The job ID.
+    """
+    return _handle_export_artifacts(job_id, _get_storage())
 
 
 def main():

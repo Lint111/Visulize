@@ -1,0 +1,106 @@
+"""Tests for MCP server tool handlers (unit-level, no actual MCP transport)."""
+
+from pathlib import Path
+from visulize.storage import Storage
+from visulize.work.models import Job, JobStatus, Task, TaskType, TaskStatus, Section
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
+
+from visulize.server import (
+    _get_storage,
+    _handle_get_job_status,
+    _handle_list_jobs,
+    _handle_poll_work,
+    _handle_claim_task,
+    _handle_submit_result,
+    _handle_fail_task,
+    _handle_get_task,
+    _handle_get_manifest,
+    _handle_export_artifacts,
+)
+
+
+class TestServerHandlers:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        return store
+
+    def test_handle_get_job_status(self, tmp_path):
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        job.update_status(JobStatus.READY, progress=1.0)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        t = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={})
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={})
+
+        result = _handle_get_job_status(job.id, store)
+        assert result["status"] == "ready"
+        assert result["tasks"]["completed"] == 1
+        assert result["tasks"]["pending"] == 1
+
+    def test_handle_poll_and_claim(self, tmp_path):
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+
+        polled = _handle_poll_work(job.id, 5, store)
+        assert len(polled) == 1
+        assert polled[0]["id"] == t.id
+
+        claimed = _handle_claim_task(t.id, job.id, store)
+        assert claimed["status"] == "claimed"
+
+    def test_handle_submit_result_triggers_scheduler(self, tmp_path):
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=0
+        )
+        t2 = queue.create_task(
+            job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=0
+        )
+
+        queue.claim(t1.id, job.id)
+        _handle_submit_result(t1.id, job.id, {"analysis": "x"}, store)
+        queue.claim(t2.id, job.id)
+        result = _handle_submit_result(t2.id, job.id, {"summary": "y"}, store)
+
+        assert len(result["spawned_tasks"]) == 1
+
+    def test_handle_export_artifacts(self, tmp_path):
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [
+            Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=[])
+        ]
+        store.save_manifest(job.id, sections, {"title": "Test", "url": ""})
+
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id,
+            TaskType.COMPILE_SUMMARY,
+            context={
+                "sections": [
+                    {
+                        "section_index": 0,
+                        "analysis": {"description": "x"},
+                        "summary": {"text": "y"},
+                    }
+                ]
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"compiled_summary": "Full summary"})
+
+        result = _handle_export_artifacts(job.id, store)
+        assert "summary" in result["files"]
+        assert "instructions" in result["files"]
+        assert "skill" in result["files"]
