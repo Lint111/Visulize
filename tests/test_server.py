@@ -49,12 +49,33 @@ class TestServerHandlers:
         queue = WorkQueue(store)
         t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
 
-        polled = _handle_poll_work(job.id, 5, store)
-        assert len(polled) == 1
-        assert polled[0]["id"] == t.id
+        result = _handle_poll_work(job.id, 5, store)
+        assert len(result["tasks"]) == 1
+        assert result["tasks"][0]["id"] == t.id
 
         claimed = _handle_claim_task(t.id, job.id, store)
         assert claimed["status"] == "claimed"
+
+    def test_poll_work_includes_groups(self, tmp_path):
+        """poll_work should include groups clustering tasks by section_index."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+
+        queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=0)
+        queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=0)
+        queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=1)
+        queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=1)
+
+        result = _handle_poll_work(job.id, 10, store)
+        assert "groups" in result
+        assert "tasks" in result
+        groups = result["groups"]
+        assert "0" in groups
+        assert "1" in groups
+        assert len(groups["0"]) == 2
+        assert len(groups["1"]) == 2
 
     def test_handle_submit_result_triggers_scheduler(self, tmp_path):
         store = self._setup(tmp_path)

@@ -79,16 +79,29 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
     ]
 
 
-def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False, claim_timeout_minutes: float = 0) -> list[dict]:
+def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False, claim_timeout_minutes: float = 0) -> dict:
     queue = WorkQueue(storage)
     tasks = queue.poll(job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes)
+
     if compact:
-        return [
+        task_list = [
             {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
              "section_index": t.section_index, "status": t.status.value}
             for t in tasks
         ]
-    return [t.to_dict() for t in tasks]
+    else:
+        task_list = [t.to_dict() for t in tasks]
+
+    # Build section-based groups
+    groups: dict[str, list[str]] = {}
+    for t in tasks:
+        if t.section_index is not None:
+            key = str(t.section_index)
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(t.id)
+
+    return {"tasks": task_list, "groups": groups}
 
 
 def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
@@ -278,7 +291,7 @@ async def list_jobs() -> list[dict]:
 
 
 @mcp.tool()
-async def poll_work(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30) -> list[dict]:
+async def poll_work(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30) -> dict:
     """Get pending tasks ready for the agent to work on.
 
     Returns tasks whose dependencies are satisfied. Does NOT auto-claim.

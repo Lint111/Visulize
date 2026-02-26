@@ -54,7 +54,8 @@ class TestEndToEnd:
         assert store.load_job(job.id).status.value == "ready"
 
         # 2. Agent polls work — should get analyze_frames + summarize_transcript
-        tasks = _handle_poll_work(job.id, 10, store)
+        poll_result = _handle_poll_work(job.id, 10, store)
+        tasks = poll_result["tasks"]
         assert len(tasks) == 2
         task_types = {t["type"] for t in tasks}
         assert "analyze_frames" in task_types
@@ -83,7 +84,7 @@ class TestEndToEnd:
         assert len(r["spawned_tasks"]) == 1
 
         # 5. Complete annotate_section
-        tasks2 = _handle_poll_work(job.id, 10, store)
+        tasks2 = _handle_poll_work(job.id, 10, store)["tasks"]
         annotate = [t for t in tasks2 if t["type"] == "annotate_section"][0]
         _handle_claim_task(annotate["id"], job.id, store)
         r2 = _handle_submit_result(annotate["id"], job.id, {"annotations": []}, store)
@@ -91,7 +92,7 @@ class TestEndToEnd:
         assert len(r2["spawned_tasks"]) == 1
 
         # 6. Complete compile_summary
-        tasks3 = _handle_poll_work(job.id, 10, store)
+        tasks3 = _handle_poll_work(job.id, 10, store)["tasks"]
         compile_t = [t for t in tasks3 if t["type"] == "compile_summary"][0]
         _handle_claim_task(compile_t["id"], job.id, store)
         r3 = _handle_submit_result(
@@ -101,7 +102,7 @@ class TestEndToEnd:
         assert len(r3["spawned_tasks"]) == 1
 
         # 7. Complete extract_knowledge (merged skill + abstract)
-        tasks4 = _handle_poll_work(job.id, 10, store)
+        tasks4 = _handle_poll_work(job.id, 10, store)["tasks"]
         extract_k = [t for t in tasks4 if t["type"] == "extract_knowledge"][0]
         _handle_claim_task(extract_k["id"], job.id, store)
         r4 = _handle_submit_result(
@@ -114,7 +115,7 @@ class TestEndToEnd:
         assert len(r4["spawned_tasks"]) == 1
 
         # 8. Complete compile_documents
-        tasks5 = _handle_poll_work(job.id, 10, store)
+        tasks5 = _handle_poll_work(job.id, 10, store)["tasks"]
         compile_doc = [t for t in tasks5 if t["type"] == "compile_documents"][0]
         _handle_claim_task(compile_doc["id"], job.id, store)
         _handle_submit_result(
