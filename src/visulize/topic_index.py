@@ -132,6 +132,61 @@ class TopicIndex:
             for entry in self._entries.values()
         ]
 
+    def to_consolidation_dict(self) -> dict:
+        """Compact serialization for consolidation — omits id/first_seen."""
+        return {
+            "entries": {
+                k: {
+                    "canonical": v["canonical"],
+                    "variants": v["variants"],
+                    "sections": v["sections"],
+                }
+                for k, v in self._entries.items()
+            },
+            "counter": self._counter,
+        }
+
+    def pre_cluster(self, threshold: float = 0.5) -> list[list[str]]:
+        """Group topic canonicals by word overlap for consolidation hints.
+
+        Returns clusters of 2+ topics whose Jaccard word-overlap exceeds
+        *threshold*.  Singletons are omitted — the agent only needs hints
+        about potential merges.
+        """
+        canonicals = [e["canonical"] for e in self._entries.values()]
+        token_sets = [set(_tokenize(c)) for c in canonicals]
+
+        # Union-Find for clustering
+        parent = list(range(len(canonicals)))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        for i in range(len(canonicals)):
+            for j in range(i + 1, len(canonicals)):
+                if not token_sets[i] or not token_sets[j]:
+                    continue
+                intersection = len(token_sets[i] & token_sets[j])
+                union_size = len(token_sets[i] | token_sets[j])
+                if intersection / union_size >= threshold:
+                    union(i, j)
+
+        # Collect clusters
+        groups: dict[int, list[str]] = {}
+        for i, c in enumerate(canonicals):
+            root = find(i)
+            groups.setdefault(root, []).append(c)
+
+        return [members for members in groups.values() if len(members) >= 2]
+
     def to_dict(self) -> dict:
         return {"entries": dict(self._entries), "counter": self._counter}
 

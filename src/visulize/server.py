@@ -27,7 +27,8 @@ logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 logger = logging.getLogger("visulize")
 
 mcp = FastMCP("visulize")
-_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_max_workers = int(os.environ.get("VISULIZE_MAX_WORKERS", "8"))
+_executor = concurrent.futures.ThreadPoolExecutor(max_workers=_max_workers)
 
 _job_locks: dict[str, threading.Lock] = {}
 _locks_lock = threading.Lock()
@@ -80,8 +81,9 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
 
 
 def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False, claim_timeout_minutes: float = 0) -> dict:
-    queue = WorkQueue(storage)
-    tasks = queue.poll(job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes)
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        tasks = queue.poll(job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes)
 
     if compact:
         task_list = [
@@ -168,11 +170,86 @@ def _handle_unclaim_task(task_id: str, job_id: str, storage: Storage) -> dict:
     return {"status": "unclaimed", "task_id": task_id}
 
 
-def _handle_get_task(task_id: str, job_id: str, storage: Storage) -> dict:
+def _handle_batch_submit(
+    submissions: list[dict], job_id: str, storage: Storage
+) -> dict:
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        completed = queue.batch_submit_result(submissions, job_id)
+        scheduler = Scheduler(queue, storage)
+        all_spawned: list[dict] = []
+        all_unlocked: list[dict] = []
+        for task in completed:
+            new_tasks = scheduler.evaluate(job_id, task)
+            for t in new_tasks:
+                all_spawned.append(t.id)
+                all_unlocked.append({
+                    "id": t.id,
+                    "type": t.type.value if hasattr(t.type, "value") else str(t.type),
+                    "section_index": t.section_index,
+                })
+        return {
+            "submitted": len(completed),
+            "spawned_tasks": all_spawned,
+            "unlocked": all_unlocked,
+        }
+
+
+def _handle_poll_and_claim(
+    job_id: str, limit: int, storage: Storage, compact: bool = False,
+    claim_timeout_minutes: float = 0,
+) -> dict:
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        claimed = queue.poll_and_claim(
+            job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes,
+        )
+
+    if compact:
+        task_list = [
+            {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
+             "section_index": t.section_index, "status": t.status.value}
+            for t in claimed
+        ]
+    else:
+        task_list = [t.to_dict() for t in claimed]
+
+    groups: dict[str, list[str]] = {}
+    for t in claimed:
+        if t.section_index is not None:
+            key = str(t.section_index)
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(t.id)
+
+    return {"tasks": task_list, "groups": groups}
+
+
+def _handle_release_task(
+    task_id: str, job_id: str, storage: Storage,
+    permanent: bool = False, reason: str = "",
+) -> dict:
+    queue = WorkQueue(storage)
+    if permanent:
+        queue.fail(task_id, job_id, reason=reason or "Released permanently")
+        return {"status": "failed", "task_id": task_id}
+    else:
+        queue.unclaim(task_id, job_id)
+        return {"status": "unclaimed", "task_id": task_id}
+
+
+def _handle_get_task(task_id: str, job_id: str, storage: Storage, compact: bool = False) -> dict:
     queue = WorkQueue(storage)
     task = queue.get_task(task_id, job_id)
     if task is None:
         return {"error": f"Task {task_id} not found"}
+    if compact:
+        return {
+            "id": task.id,
+            "type": task.type.value if hasattr(task.type, "value") else str(task.type),
+            "section_index": task.section_index,
+            "status": task.status.value,
+        }
     return task.to_dict()
 
 
@@ -183,11 +260,13 @@ def _handle_search_tasks(
     task_type: str | None = None,
     section_index: int | None = None,
     compact: bool = False,
+    task_id: str | None = None,
 ) -> list[dict]:
     queue = WorkQueue(storage)
     return queue.search_tasks(
         job_id, status=status, task_type=task_type,
         section_index=section_index, compact=compact,
+        task_id=task_id,
     )
 
 
@@ -228,13 +307,24 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
 
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
-        return {
-            "files": {
-                "summary": str(knowledge_path),
-                "instructions": str(knowledge_path),
-                "skill": str(skill_path),
-            }
+
+        files = {
+            "summary": str(knowledge_path),
+            "instructions": str(knowledge_path),
+            "skill": str(skill_path),
         }
+
+        # Include operations.json if EXTRACT_OPERATIONS result is available
+        eo_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_OPERATIONS and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if eo_task and eo_task.result:
+            from visulize.export.operations import compile_operations
+            ops_path = compile_operations(eo_task.result, output_dir)
+            files["operations"] = str(ops_path)
+
+        return {"files": files}
 
     # Fallback: legacy export from compile_summary
     manifest = storage.load_manifest(job_id) or {}
@@ -360,6 +450,49 @@ async def unclaim_task(task_id: str, job_id: str) -> dict:
 
 
 @mcp.tool()
+async def batch_submit(submissions: list[dict], job_id: str) -> dict:
+    """Submit results for multiple tasks in one call. Order matters for dependency chains.
+
+    Each submission triggers scheduler evaluation sequentially, so downstream tasks
+    from earlier submissions can be spawned before later ones are processed.
+
+    Args:
+        submissions: List of dicts, each with "task_id" and "result" keys.
+        job_id: The job ID.
+    """
+    return _handle_batch_submit(submissions, job_id, _get_storage())
+
+
+@mcp.tool()
+async def poll_and_claim(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30) -> dict:
+    """Atomically poll for ready tasks and claim them in one call.
+
+    Combines poll_work + claim into a single operation. Returns already-claimed tasks.
+    Stale claims older than claim_timeout_minutes are auto-reverted to pending first.
+
+    Args:
+        job_id: The job ID.
+        limit: Max number of tasks to poll and claim (default 5).
+        compact: If true, return only id/type/section_index/status.
+        claim_timeout_minutes: Auto-expire claims older than this (minutes). Default 30.
+    """
+    return _handle_poll_and_claim(job_id, limit, _get_storage(), compact=compact, claim_timeout_minutes=claim_timeout_minutes)
+
+
+@mcp.tool()
+async def release_task(task_id: str, job_id: str, permanent: bool = False, reason: str = "") -> dict:
+    """Release a task you can't complete. Reverts to pending or marks as permanently failed.
+
+    Args:
+        task_id: The task ID.
+        job_id: The job ID.
+        permanent: If true, marks the task as failed (terminal). If false (default), reverts to pending.
+        reason: Why the task is being released (used when permanent=true).
+    """
+    return _handle_release_task(task_id, job_id, _get_storage(), permanent=permanent, reason=reason)
+
+
+@mcp.tool()
 async def submit_result(task_id: str, job_id: str, result: dict) -> dict:
     """Submit completed work for a claimed task. May spawn downstream tasks.
 
@@ -384,14 +517,15 @@ async def fail_task(task_id: str, job_id: str, reason: str) -> dict:
 
 
 @mcp.tool()
-async def get_task(task_id: str, job_id: str) -> dict:
+async def get_task(task_id: str, job_id: str, compact: bool = False) -> dict:
     """Get full details of a specific task.
 
     Args:
         task_id: The task ID.
         job_id: The job ID.
+        compact: If true, return only id/type/section_index/status (no context/result payloads).
     """
-    return _handle_get_task(task_id, job_id, _get_storage())
+    return _handle_get_task(task_id, job_id, _get_storage(), compact=compact)
 
 
 @mcp.tool()
@@ -401,10 +535,12 @@ async def search_tasks(
     task_type: str | None = None,
     section_index: int | None = None,
     compact: bool = False,
+    task_id: str | None = None,
 ) -> list[dict]:
-    """Search tasks by status, type, and/or section index.
+    """Search tasks by status, type, section index, and/or task ID.
 
     Use compact=true to get only task IDs/types/status (no large payloads).
+    When task_id is provided, returns only the matching task (ignores other filters).
 
     Args:
         job_id: The job ID.
@@ -412,11 +548,13 @@ async def search_tasks(
         task_type: Filter by task type (e.g., annotate_section).
         section_index: Filter by section index.
         compact: If true, return only id/type/status/section_index (no context/result).
+        task_id: Filter by exact task ID (short-circuits other filters).
     """
     return _handle_search_tasks(
         job_id, _get_storage(),
         status=status, task_type=task_type,
         section_index=section_index, compact=compact,
+        task_id=task_id,
     )
 
 

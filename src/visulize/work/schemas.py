@@ -194,11 +194,86 @@ RESULT_SCHEMAS: dict[str, dict] = {
             ],
         },
     },
+    TaskType.EXTRACT_OPERATIONS: {
+        "_description": "Extract atomic operations needed to reproduce the tutorial workflow.",
+        "_prompt": (
+            "From the skill tree and section evidence, extract every ATOMIC OPERATION "
+            "the viewer would need to perform to reproduce what was taught. "
+            "Operations are domain-specific actions (UI interactions, tool operations, "
+            "parameter adjustments, mode switches). Group by category. "
+            "For each operation, specify required parameters with types. "
+            "Then define 'sequences' — ordered lists of operations that implement "
+            "each core skill from the skill tree, with concrete parameter bindings. "
+            "For each operation, ALSO provide an 'abstract' sub-object with a domain-agnostic "
+            "name, description, generic category, and generic parameter descriptions. The abstract "
+            "should describe what this operation does in terms applicable to ANY tool in the same "
+            "class (e.g., 'add_shader_node' in Blender → 'add_node_to_graph' applicable to "
+            "Houdini/Unreal/Substance). Similarly, each sequence gets an 'abstract' describing "
+            "the workflow pattern independent of the specific tool. Provide 'abstract_categories' "
+            "mapping each domain category to its generic equivalent with a rationale."
+        ),
+        "domain": "Software name and version",
+        "abstract_categories": [
+            {
+                "domain": "material_shader",
+                "abstract": "graph_editing",
+                "rationale": "Shader node graphs are a specific case of visual dataflow programming",
+            }
+        ],
+        "operation_categories": [
+            "scene_interaction", "object_manipulation", "ui_navigation",
+            "property_edit", "mode_switch", "topology_operation",
+            "material_shader", "timeline_animation", "file_operation",
+        ],
+        "operations": [
+            {
+                "id": "op_001",
+                "name": "operation_name",
+                "category": "category_from_list_above",
+                "parameters": {
+                    "param_name": {
+                        "type": "string|number|boolean|enum|object_reference",
+                        "required": True,
+                        "values": ["for enum type only"],
+                        "default": "optional default",
+                    }
+                },
+                "description": "What this operation does",
+                "ui_path": "Menu > Submenu > Action (if applicable)",
+                "abstract": {
+                    "name": "domain_agnostic_operation_name",
+                    "description": "What this does in any tool of this class",
+                    "category": "generic_category",
+                    "parameters": {
+                        "param_name": "generic description of what this parameter controls",
+                    },
+                },
+            }
+        ],
+        "sequences": [
+            {
+                "name": "Sequence name matching a skill tree entry",
+                "skill_ref": "s1",
+                "from_sections": [0, 1],
+                "steps": ["op_001", "op_002"],
+                "bindings": {
+                    "op_001.param_name": "concrete_value",
+                },
+                "abstract": {
+                    "name": "Domain-agnostic workflow name",
+                    "description": "What this workflow achieves in any similar tool",
+                    "workflow_pattern": "graph_construction|mesh_modeling|animation_setup|scene_layout|...",
+                },
+            }
+        ],
+    },
     TaskType.CONSOLIDATE_TOPICS: {
         "_description": "Consolidate the auto-matched topic index — merge semantically identical topics the heuristics missed.",
         "_prompt": (
-            "Review the auto-matched topic index. For each entry, decide if it should be "
-            "merged with another topic (semantically identical but different wording). "
+            "Review the auto-matched topic index. The 'topic_clusters' field groups topics "
+            "with high word overlap — use these as merge hints. For each cluster, confirm "
+            "or reject the merge and pick the best canonical name. Then review remaining "
+            "unclustered topics for any semantic duplicates the heuristic missed. "
             "Assign a category to each: 'node' (specific tool/node name), 'modifier' "
             "(processing step), 'technique' (method/approach), 'workflow' (multi-step process), "
             "'principle' (abstract concept). Return the consolidated index."

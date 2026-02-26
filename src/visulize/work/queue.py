@@ -71,6 +71,49 @@ class WorkQueue:
                 break
         return ready
 
+    def poll_and_claim(
+        self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0
+    ) -> list[Task]:
+        """Atomically poll for ready tasks and claim them in one load/save cycle."""
+        tasks = self._storage.load_tasks(job_id)
+
+        # Auto-expire stale claims
+        if claim_timeout_minutes > 0:
+            now = datetime.now(timezone.utc)
+            dirty = False
+            for t in tasks:
+                if t.status == TaskStatus.CLAIMED and t.claimed_at:
+                    try:
+                        claimed = datetime.fromisoformat(t.claimed_at)
+                        elapsed = (now - claimed).total_seconds() / 60.0
+                        if elapsed > claim_timeout_minutes:
+                            t.status = TaskStatus.PENDING
+                            t.claimed_at = None
+                            dirty = True
+                    except (ValueError, TypeError):
+                        pass
+            if dirty:
+                self._storage.save_tasks(job_id, tasks)
+                # Reload after save to avoid stale references
+                tasks = self._storage.load_tasks(job_id)
+
+        completed_ids = {t.id for t in tasks if t.status == TaskStatus.COMPLETED}
+        ready: list[Task] = []
+        for t in tasks:
+            if t.status != TaskStatus.PENDING:
+                continue
+            if all(dep_id in completed_ids for dep_id in t.depends_on):
+                ready.append(t)
+            if len(ready) >= limit:
+                break
+
+        # Claim all ready tasks in one save
+        for t in ready:
+            t.claim()
+        if ready:
+            self._storage.save_tasks(job_id, tasks)
+        return ready
+
     def claim(self, task_id: str, job_id: str) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
@@ -116,6 +159,27 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    def batch_submit_result(self, submissions: list[dict], job_id: str) -> list[Task]:
+        """Submit results for multiple tasks in one load/save cycle.
+
+        Each entry in *submissions* must have ``task_id`` and ``result`` keys.
+        Returns the list of completed Task objects.
+        """
+        if not submissions:
+            return []
+        tasks = self._storage.load_tasks(job_id)
+        id_map = {t.id: t for t in tasks}
+        completed: list[Task] = []
+        for sub in submissions:
+            tid = sub["task_id"]
+            t = id_map.get(tid)
+            if t is None:
+                raise ValueError(f"Task {tid} not found")
+            t.complete(result=sub["result"])
+            completed.append(t)
+        self._storage.save_tasks(job_id, tasks)
+        return completed
+
     def fail(self, task_id: str, job_id: str, reason: str) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
@@ -153,8 +217,12 @@ class WorkQueue:
         task_type: str | None = None,
         section_index: int | None = None,
         compact: bool = False,
+        task_id: str | None = None,
     ) -> list[dict]:
-        """Search tasks by status, type, and/or section_index.
+        """Search tasks by status, type, section_index, and/or task_id.
+
+        When *task_id* is provided, returns only the matching task
+        (short-circuits other filters).
 
         When *compact* is True, returns only id, type, section_index, and
         status (no context or result) to keep responses small.
@@ -162,13 +230,19 @@ class WorkQueue:
         tasks = self._storage.load_tasks(job_id)
         results = []
         for t in tasks:
-            if status and t.status.value != status:
-                continue
+            # task_id filter short-circuits all other filters
+            if task_id is not None:
+                if t.id != task_id:
+                    continue
+            else:
+                if status and t.status.value != status:
+                    continue
+                tt_val = t.type.value if hasattr(t.type, "value") else str(t.type)
+                if task_type and tt_val != task_type:
+                    continue
+                if section_index is not None and t.section_index != section_index:
+                    continue
             tt = t.type.value if hasattr(t.type, "value") else str(t.type)
-            if task_type and tt != task_type:
-                continue
-            if section_index is not None and t.section_index != section_index:
-                continue
             if compact:
                 results.append({
                     "id": t.id,

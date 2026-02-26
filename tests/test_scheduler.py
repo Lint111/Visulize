@@ -556,8 +556,8 @@ class TestScheduler:
         assert "summary" in new[0].context
         assert "sections" in new[0].context
 
-    def test_extract_knowledge_spawns_compile_documents(self, tmp_path):
-        """Completing extract_knowledge should spawn compile_documents directly."""
+    def test_extract_knowledge_spawns_extract_operations(self, tmp_path):
+        """Completing extract_knowledge should spawn extract_operations (not compile_documents directly)."""
         store, job, queue, scheduler = self._setup(tmp_path)
         sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
         scheduler.spawn_initial_tasks(job.id, sections)
@@ -587,10 +587,91 @@ class TestScheduler:
         new = scheduler.evaluate(job.id, ek)
 
         assert len(new) == 1
-        assert new[0].type == TaskType.COMPILE_DOCUMENTS
+        assert new[0].type == TaskType.EXTRACT_OPERATIONS
         ctx = new[0].context
         assert ctx["skill"]["skill_name"] == "Test"
         assert ctx["abstract"]["core_principles"][0]["name"] == "P1"
+
+    def test_extract_operations_spawns_compile_documents(self, tmp_path):
+        """Completing extract_operations should spawn compile_documents."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Drive all tasks through, skipping extract_knowledge and extract_operations
+        for _ in range(20):
+            tasks = store.load_tasks(job.id)
+            pending_or_claimed = [
+                t for t in tasks
+                if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                and t.type not in (TaskType.EXTRACT_KNOWLEDGE, TaskType.EXTRACT_OPERATIONS)
+            ]
+            if not pending_or_claimed:
+                break
+            for t in pending_or_claimed:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"data": "x"})
+                scheduler.evaluate(job.id, t)
+
+        # Complete extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        queue.submit_result(ek.id, job.id, result={
+            "skill": {"skill_name": "Test", "skill_tree": {"core_skills": []}},
+            "abstract": {"core_principles": [{"name": "P1"}]},
+        })
+        new = scheduler.evaluate(job.id, ek)
+        assert len(new) == 1
+        assert new[0].type == TaskType.EXTRACT_OPERATIONS
+
+        # Complete extract_operations
+        eo = new[0]
+        queue.claim(eo.id, job.id)
+        queue.submit_result(eo.id, job.id, result={
+            "domain": "Blender 4.0",
+            "operations": [{"id": "op_001", "name": "test_op"}],
+            "sequences": [],
+        })
+        new2 = scheduler.evaluate(job.id, eo)
+
+        assert len(new2) == 1
+        assert new2[0].type == TaskType.COMPILE_DOCUMENTS
+        ctx = new2[0].context
+        assert ctx["skill"]["skill_name"] == "Test"
+        assert ctx["abstract"]["core_principles"][0]["name"] == "P1"
+        assert ctx["operations"]["domain"] == "Blender 4.0"
+
+    def test_legacy_path_still_works(self, tmp_path):
+        """Legacy cascade (extract_skill → abstract → compile_documents) should still work."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Manually create a legacy cascade
+        compile_task = queue.create_task(
+            job.id, TaskType.COMPILE_SUMMARY,
+            context={"sections": []},
+        )
+        queue.claim(compile_task.id, job.id)
+        queue.submit_result(compile_task.id, job.id, result={"compiled_summary": "overview"})
+
+        extract = queue.create_task(
+            job.id, TaskType.EXTRACT_SKILL,
+            depends_on=[compile_task.id],
+            context={"summary": compile_task.result},
+        )
+        queue.claim(extract.id, job.id)
+        queue.submit_result(extract.id, job.id, result={"skill_name": "S", "steps": []})
+        new = scheduler.evaluate(job.id, extract)
+        assert len(new) == 1
+        assert new[0].type == TaskType.ABSTRACT_KNOWLEDGE
+
+        abstract = new[0]
+        queue.claim(abstract.id, job.id)
+        queue.submit_result(abstract.id, job.id, result={"core_principles": [{"name": "P"}]})
+        new2 = scheduler.evaluate(job.id, abstract)
+        assert len(new2) == 1
+        assert new2[0].type == TaskType.COMPILE_DOCUMENTS
 
 
 class TestRedistributeFrames:

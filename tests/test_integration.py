@@ -121,8 +121,22 @@ class TestEndToEnd:
                 "abstract": {"core_principles": [], "design_patterns": [], "optimization_strategies": []},
             }, store
         )
-        # extract_knowledge done => compile_documents should spawn
+        # extract_knowledge done => extract_operations should spawn
         assert len(r4["spawned_tasks"]) == 1
+
+        # 7b. Complete extract_operations
+        tasks4b = _handle_poll_work(job.id, 10, store)["tasks"]
+        extract_ops = [t for t in tasks4b if t["type"] == "extract_operations"][0]
+        _handle_claim_task(extract_ops["id"], job.id, store)
+        r4b = _handle_submit_result(
+            extract_ops["id"], job.id, {
+                "domain": "Test",
+                "operations": [],
+                "sequences": [],
+            }, store
+        )
+        # extract_operations done => compile_documents should spawn
+        assert len(r4b["spawned_tasks"]) == 1
 
         # 8. Complete compile_documents
         tasks5 = _handle_poll_work(job.id, 10, store)["tasks"]
@@ -140,8 +154,8 @@ class TestEndToEnd:
         # 10. All tasks should be completed
         all_tasks = store.load_tasks(job.id)
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
-        # analyze + summarize + annotate + consolidate_topics + compile + extract_knowledge + compile_documents = 7
-        assert len(all_tasks) == 7
+        # analyze + summarize + annotate + consolidate_topics + compile + extract_knowledge + extract_operations + compile_documents = 8
+        assert len(all_tasks) == 8
 
 
 class TestStreamingPipeline:

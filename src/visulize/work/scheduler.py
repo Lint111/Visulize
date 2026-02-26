@@ -169,7 +169,9 @@ class Scheduler:
         elif fresh.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract_knowledge(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_KNOWLEDGE:
-            spawned.extend(self._try_spawn_compile_documents_from_knowledge(job_id, tasks))
+            spawned.extend(self._try_spawn_extract_operations(job_id, tasks))
+        elif fresh.type == TaskType.EXTRACT_OPERATIONS:
+            spawned.extend(self._try_spawn_compile_documents_from_operations(job_id, tasks))
         # Legacy paths for old work_logs
         elif fresh.type == TaskType.EXTRACT_SKILL:
             spawned.extend(self._try_spawn_abstract(job_id, tasks))
@@ -269,12 +271,14 @@ class Scheduler:
                 })
 
             dep_ids = [t.id for t in annotate_tasks]
+            topic_clusters = topic_idx.pre_cluster()
             task = self._queue.create_task(
                 job_id, TaskType.CONSOLIDATE_TOPICS,
                 depends_on=dep_ids,
                 context={
-                    "auto_matched_index": topic_idx.to_dict(),
+                    "auto_matched_index": topic_idx.to_consolidation_dict(),
                     "all_sections": section_summaries,
+                    "topic_clusters": topic_clusters,
                 },
             )
             return [task]
@@ -299,10 +303,18 @@ class Scheduler:
         if consolidated:
             idx = TopicIndex()
             for canonical, entry in consolidated.items():
-                for variant in entry.get("variants", [canonical]):
-                    idx.add(variant, task_id=ct_task.id, section_index=0)
-                if canonical.lower() in idx._entries:
-                    idx._entries[canonical.lower()]["category"] = entry.get("category")
+                normalized = canonical.strip().lower()
+                sections = entry.get("sections", [0])
+                variants = entry.get("variants", [canonical])
+                idx._entries[normalized] = {
+                    "id": f"t_{idx._counter + 1:03d}",
+                    "canonical": canonical,
+                    "variants": list(variants),
+                    "first_seen": {"task_id": ct_task.id, "section_index": sections[0] if sections else 0},
+                    "sections": list(sections),
+                    "category": entry.get("category"),
+                }
+                idx._counter += 1
             self._storage.save_topic_index(job_id, idx)
 
         annotate_tasks = sorted(
@@ -397,9 +409,9 @@ class Scheduler:
         )
         return [task]
 
-    def _try_spawn_compile_documents_from_knowledge(self, job_id: str, tasks: list[Task]) -> list[Task]:
-        """Spawn compile_documents from the merged extract_knowledge result."""
-        already_exists = any(t.type == TaskType.COMPILE_DOCUMENTS for t in tasks)
+    def _try_spawn_extract_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn extract_operations after extract_knowledge completes."""
+        already_exists = any(t.type == TaskType.EXTRACT_OPERATIONS for t in tasks)
         if already_exists:
             return []
         ek_task = next(
@@ -409,12 +421,54 @@ class Scheduler:
         if not ek_task:
             return []
 
+        ek_result = ek_task.result or {}
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_with_evidence = []
+        for at in annotate_tasks:
+            sections_with_evidence.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "annotations": at.result,
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+            })
+
+        task = self._queue.create_task(
+            job_id, TaskType.EXTRACT_OPERATIONS,
+            depends_on=[ek_task.id],
+            context={
+                "skill": ek_result.get("skill", {}),
+                "abstract": ek_result.get("abstract", {}),
+                "sections": sections_with_evidence,
+            },
+        )
+        return [task]
+
+    def _try_spawn_compile_documents_from_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn compile_documents after extract_operations completes."""
+        already_exists = any(t.type == TaskType.COMPILE_DOCUMENTS for t in tasks)
+        if already_exists:
+            return []
+        eo_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_OPERATIONS and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not eo_task:
+            return []
+
         compile_task = next(
             (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
             None,
         )
+        ek_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        ek_result = ek_task.result or {} if ek_task else {}
 
-        ek_result = ek_task.result or {}
         annotate_tasks = sorted(
             [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
             key=lambda t: t.section_index or 0,
@@ -432,10 +486,11 @@ class Scheduler:
         manifest = self._storage.load_manifest(job_id) or {}
         task = self._queue.create_task(
             job_id, TaskType.COMPILE_DOCUMENTS,
-            depends_on=[ek_task.id],
+            depends_on=[eo_task.id],
             context={
                 "abstract": ek_result.get("abstract", {}),
                 "skill": ek_result.get("skill", {}),
+                "operations": eo_task.result or {},
                 "summary": compile_task.result if compile_task else {},
                 "sections": sections_data,
                 "video_meta": manifest.get("video_meta", {}),

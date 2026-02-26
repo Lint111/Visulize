@@ -19,6 +19,10 @@ from visulize.server import (
     _handle_get_manifest,
     _handle_export_artifacts,
     _handle_unclaim_task,
+    _handle_batch_submit,
+    _handle_poll_and_claim,
+    _handle_release_task,
+    _handle_search_tasks,
 )
 
 
@@ -280,3 +284,155 @@ class TestServerHandlers:
         knowledge_text = Path(result["files"]["summary"]).read_text()
         assert "Key Topics" in knowledge_text
         assert "Color Ramp" in knowledge_text
+
+    def test_handle_batch_submit(self, tmp_path):
+        """batch_submit should complete multiple tasks and trigger scheduler for each."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=0)
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=0)
+        queue.claim(t1.id, job.id)
+        queue.claim(t2.id, job.id)
+
+        result = _handle_batch_submit(
+            [
+                {"task_id": t1.id, "result": {"analysis": "x"}},
+                {"task_id": t2.id, "result": {"summary": "y"}},
+            ],
+            job.id,
+            store,
+        )
+
+        assert result["submitted"] == 2
+        # Second submission triggers annotate_section spawn
+        assert len(result["spawned_tasks"]) == 1
+        assert result["unlocked"][0]["type"] == "annotate_section"
+
+    def test_handle_poll_and_claim_atomic(self, tmp_path):
+        """poll_and_claim should return already-claimed tasks in one call."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={"y": 2})
+
+        result = _handle_poll_and_claim(job.id, 5, store)
+
+        assert len(result["tasks"]) == 2
+        # Tasks should be claimed
+        for task_dict in result["tasks"]:
+            assert task_dict["status"] == "claimed"
+
+    def test_handle_release_task_unclaim(self, tmp_path):
+        """release_task with permanent=False should unclaim (revert to pending)."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id)
+
+        result = _handle_release_task(t.id, job.id, store, permanent=False)
+        assert result["status"] == "unclaimed"
+
+    def test_handle_release_task_permanent(self, tmp_path):
+        """release_task with permanent=True should mark as failed."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id)
+
+        result = _handle_release_task(t.id, job.id, store, permanent=True, reason="broken")
+        assert result["status"] == "failed"
+
+        # Verify the task is actually failed in storage
+        task = queue.get_task(t.id, job.id)
+        assert task.status == TaskStatus.FAILED
+
+    def test_search_tasks_by_task_id(self, tmp_path):
+        """search_tasks with task_id should return only the matching task."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={})
+
+        result = _handle_search_tasks(job.id, store, task_id=t1.id)
+        assert len(result) == 1
+        assert result[0]["id"] == t1.id
+
+    def test_export_includes_operations(self, tmp_path):
+        """export_artifacts should include operations.json when EXTRACT_OPERATIONS is completed."""
+        import json
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=[])]
+        store.save_manifest(job.id, sections, {"title": "Test", "url": ""})
+
+        queue = WorkQueue(store)
+
+        # Create and complete EXTRACT_OPERATIONS task
+        eo = queue.create_task(
+            job.id, TaskType.EXTRACT_OPERATIONS,
+            context={},
+        )
+        queue.claim(eo.id, job.id)
+        queue.submit_result(eo.id, job.id, result={
+            "domain": "Blender 4.0",
+            "abstract_categories": [
+                {"domain": "object_manipulation", "abstract": "scene_object_management",
+                 "rationale": "Adding/transforming objects is universal across 3D tools"},
+            ],
+            "operations": [
+                {"id": "op_001", "name": "add_cube", "category": "object_manipulation",
+                 "parameters": {}, "description": "Add a cube",
+                 "abstract": {
+                     "name": "add_primitive_shape",
+                     "description": "Insert a predefined geometric primitive into the scene",
+                     "category": "scene_object_management",
+                     "parameters": {},
+                 }}
+            ],
+            "sequences": [
+                {"name": "Basic Modeling", "skill_ref": "s1", "steps": ["op_001"], "bindings": {},
+                 "abstract": {
+                     "name": "Primitive-Based Modeling",
+                     "description": "Construct geometry starting from primitive shapes",
+                     "workflow_pattern": "mesh_modeling",
+                 }}
+            ],
+        })
+
+        # Create and complete COMPILE_DOCUMENTS task
+        cd = queue.create_task(
+            job.id, TaskType.COMPILE_DOCUMENTS,
+            context={
+                "video_meta": {"title": "Test", "url": ""},
+                "summary": {"compiled_summary": "Test summary"},
+                "abstract": {},
+                "skill": {},
+                "sections": [],
+            },
+        )
+        queue.claim(cd.id, job.id)
+        queue.submit_result(cd.id, job.id, result={"status": "complete"})
+
+        result = _handle_export_artifacts(job.id, store)
+        assert "operations" in result["files"]
+        ops_data = json.loads(Path(result["files"]["operations"]).read_text())
+        assert ops_data["domain"] == "Blender 4.0"
+        assert len(ops_data["operations"]) == 1
+        assert ops_data["operations"][0]["name"] == "add_cube"
+        # Verify abstract fields flow through
+        assert len(ops_data["abstract_categories"]) == 1
+        assert ops_data["abstract_categories"][0]["abstract"] == "scene_object_management"
+        assert ops_data["operations"][0]["abstract"]["name"] == "add_primitive_shape"
+        assert ops_data["operations"][0]["abstract"]["category"] == "scene_object_management"
+        assert ops_data["sequences"][0]["abstract"]["workflow_pattern"] == "mesh_modeling"

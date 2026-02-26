@@ -566,7 +566,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         lines.append("## Core Principles")
         lines.append("")
         for p in principles:
-            name = p.get("name", p.get("id", "Unnamed"))
+            name = p.get("name", p.get("principle", p.get("id", "Unnamed")))
             desc = p.get("description", "")
             lines.append(f"### {name}")
             lines.append("")
@@ -579,10 +579,13 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                 lines.append("**Evidence:**")
                 lines.append("")
                 for ev in evidence:
-                    si = ev.get("section_index", "?")
-                    tech = ev.get("technique", "")
-                    sec_name = idx_to_title.get(si, f"Section {si}")
-                    lines.append(f"- {sec_name}: {tech}")
+                    if isinstance(ev, str):
+                        lines.append(f"- {ev}")
+                    else:
+                        si = ev.get("section_index", "?")
+                        tech = ev.get("technique", "")
+                        sec_name = idx_to_title.get(si, f"Section {si}")
+                        lines.append(f"- {sec_name}: {tech}")
                 lines.append("")
             # Generalized applications
             apps = p.get("generalized_applications", [])
@@ -607,9 +610,9 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         lines.append("## Design Patterns")
         lines.append("")
         for pat in patterns:
-            name = pat.get("name", "Unnamed")
+            name = pat.get("name", pat.get("pattern", "Unnamed"))
             desc = pat.get("description", "")
-            example = pat.get("example", "")
+            example = pat.get("example", pat.get("examples", ""))
             lines.append(f"### {name}")
             lines.append("")
             if desc:
@@ -625,7 +628,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         lines.append("## Optimization Strategies")
         lines.append("")
         for strat in strategies:
-            name = strat.get("name", "Unnamed")
+            name = strat.get("name", strat.get("strategy", "Unnamed"))
             desc = strat.get("description", "")
             tradeoff = strat.get("tradeoff", "")
             lines.append(f"**{name}:** {desc}")
