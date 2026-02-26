@@ -123,6 +123,14 @@ def _handle_submit_result(
             "status": "completed",
             "task_id": task_id,
             "spawned_tasks": [t.id for t in new_tasks],
+            "unlocked": [
+                {
+                    "id": t.id,
+                    "type": t.type.value if hasattr(t.type, "value") else str(t.type),
+                    "section_index": t.section_index,
+                }
+                for t in new_tasks
+            ],
         }
 
 

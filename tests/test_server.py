@@ -146,6 +146,27 @@ class TestServerHandlers:
         assert "Result overview from agent" in knowledge_text
         assert "Result Principle" in knowledge_text
 
+    def test_submit_result_includes_unlocked(self, tmp_path):
+        """submit_result response should include compact info about spawned+unlocked tasks."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=0)
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=0)
+
+        queue.claim(t1.id, job.id)
+        _handle_submit_result(t1.id, job.id, {"analysis": "x"}, store)
+        queue.claim(t2.id, job.id)
+        result = _handle_submit_result(t2.id, job.id, {"summary": "y"}, store)
+
+        assert "unlocked" in result
+        assert len(result["unlocked"]) == 1
+        unlocked = result["unlocked"][0]
+        assert "id" in unlocked
+        assert unlocked["type"] == "annotate_section"
+        assert unlocked["section_index"] == 0
+
     def test_handle_unclaim_task(self, tmp_path):
         store = self._setup(tmp_path)
         job = Job.create(source="test.mp4")
