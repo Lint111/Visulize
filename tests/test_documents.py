@@ -923,6 +923,69 @@ class TestUnwrapSummary:
         assert _get_summary_text({}) == ""
 
 
+class TestTopicIndexExport:
+    def test_merge_techniques_uses_topic_index(self):
+        """_merge_techniques should use topic index to canonicalize technique names."""
+        from visulize.topic_index import TopicIndex
+        idx = TopicIndex()
+        idx.add("Distribute Points on Faces for object scattering", task_id="t1", section_index=0)
+        idx.add("Distribute Points on Faces for surface scattering", task_id="t2", section_index=1)
+
+        section = {
+            "analysis": {
+                "techniques_observed": ["Distribute Points on Faces for object scattering"]
+            },
+            "annotations": {
+                "key_techniques": ["Distribute Points on Faces for surface scattering", "Color Ramp"]
+            },
+        }
+
+        result = _merge_techniques(section, topic_index=idx)
+        # Both "Distribute Points on Faces" variants should merge to one canonical
+        canonicals = [t for t in result if t.lower().startswith("distribute")]
+        assert len(canonicals) == 1
+        # Color Ramp should still appear
+        assert "Color Ramp" in result
+
+    def test_merge_techniques_without_index_unchanged(self):
+        """Without topic_index, _merge_techniques should work as before."""
+        section = {
+            "analysis": {
+                "techniques_observed": ["Color Ramp", "Noise Texture"]
+            },
+            "annotations": {
+                "key_techniques": ["color ramp", "Mix Color"]
+            },
+        }
+        result = _merge_techniques(section)
+        # "Color Ramp" and "color ramp" deduplicate by lowercase
+        assert len(result) == 3
+
+    def test_knowledge_doc_includes_key_topics_section(self, tmp_path):
+        """knowledge.md should include a Key Topics table when topic index is provided."""
+        from visulize.topic_index import TopicIndex
+        idx = TopicIndex()
+        idx.add("Color Ramp", task_id="t1", section_index=0)
+        entry = list(idx._entries.values())[0]
+        entry["category"] = "node"
+
+        ctx = _make_rich_context()
+        ctx["topic_index"] = idx.to_dict()
+
+        path = compile_knowledge_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+        assert "## Key Topics" in text
+        assert "Color Ramp" in text
+        assert "node" in text
+
+    def test_knowledge_doc_no_key_topics_without_index(self, tmp_path):
+        """knowledge.md should NOT have Key Topics section without topic index."""
+        ctx = _make_rich_context()
+        path = compile_knowledge_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+        assert "## Key Topics" not in text
+
+
 class TestRenderAnnotatedFrames:
     def test_empty_sections(self, tmp_path):
         result = _render_annotated_frames([], tmp_path / "out")

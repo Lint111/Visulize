@@ -391,25 +391,41 @@ def _timestamp_label(section: dict) -> str:
     return ""
 
 
-def _merge_techniques(section: dict) -> list[str]:
-    """Merge techniques_observed and key_techniques into one deduplicated list."""
+def _merge_techniques(section: dict, topic_index=None) -> list[str]:
+    """Merge techniques_observed and key_techniques into one deduplicated list.
+
+    When a topic_index is provided, raw technique strings are mapped to their
+    canonical names before deduplication.
+    """
     seen: set[str] = set()
     merged: list[str] = []
 
+    def _canonicalize(t: str) -> str:
+        if topic_index is None:
+            return t
+        normalized = t.strip().lower()
+        for entry in topic_index._entries.values():
+            for v in entry["variants"]:
+                if v.strip().lower() == normalized:
+                    return entry["canonical"]
+        return t
+
     analysis = _unwrap_analysis(section)
     for t in analysis.get("techniques_observed", []):
-        key = t.strip().lower()
+        canonical = _canonicalize(t)
+        key = canonical.strip().lower()
         if key not in seen:
             seen.add(key)
-            merged.append(t)
+            merged.append(canonical)
 
     ann = section.get("annotations", {})
     if isinstance(ann, dict):
         for t in ann.get("key_techniques", []):
-            key = t.strip().lower()
+            canonical = _canonicalize(t)
+            key = canonical.strip().lower()
             if key not in seen:
                 seen.add(key)
-                merged.append(t)
+                merged.append(canonical)
 
     return merged
 
@@ -519,6 +535,27 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     lines.append("")
     lines.append(_strip_markdown_headers(compiled_summary) if compiled_summary else "No summary available.")
     lines.append("")
+
+    # -- Key Topics (from consolidated topic index) --------------------------
+    topic_index_data = context.get("topic_index", {})
+    topic_index = None
+    if topic_index_data:
+        from visulize.topic_index import TopicIndex
+        topic_index = TopicIndex.from_dict(topic_index_data)
+
+        categorized = [
+            (entry["canonical"], entry.get("category", ""), entry["sections"])
+            for entry in topic_index._entries.values()
+        ]
+        if categorized:
+            lines.append("## Key Topics")
+            lines.append("")
+            lines.append("| Topic | Category | Sections |")
+            lines.append("|-------|----------|----------|")
+            for name, cat, secs in sorted(categorized, key=lambda x: x[0].lower()):
+                sec_str = ", ".join(str(s) for s in sorted(secs))
+                lines.append(f"| {name} | {cat or '-'} | {sec_str} |")
+            lines.append("")
 
     # -- Abstracted Principles -------------------------------------------
     principles = abstract.get("core_principles", [])
@@ -636,7 +673,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                         lines.append("")
 
             # Merged techniques (deduplicated from both sources)
-            techniques = _merge_techniques(section)
+            techniques = _merge_techniques(section, topic_index=topic_index)
             if techniques:
                 lines.append("**Techniques:**")
                 lines.append("")
