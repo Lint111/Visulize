@@ -159,3 +159,40 @@ class TestScheduler:
         assert ctx["sections"][1]["keyframe_paths"] == ["/frame_010.png"]
         # Should carry the skill result
         assert ctx["skill"]["steps"] == ["a"]
+
+    def test_completing_abstract_knowledge_spawns_compile_documents(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Drive all tasks through to abstract_knowledge (but don't complete it)
+        for _ in range(20):
+            tasks = store.load_tasks(job.id)
+            pending_or_claimed = [
+                t for t in tasks
+                if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                and t.type != TaskType.ABSTRACT_KNOWLEDGE
+            ]
+            if not pending_or_claimed:
+                break
+            for t in pending_or_claimed:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"data": "x"})
+                scheduler.evaluate(job.id, t)
+
+        # Now complete abstract_knowledge
+        tasks = store.load_tasks(job.id)
+        abstract = [t for t in tasks if t.type == TaskType.ABSTRACT_KNOWLEDGE][0]
+        queue.claim(abstract.id, job.id)
+        queue.submit_result(abstract.id, job.id, result={"techniques": ["A"], "visual_target": {}})
+        new = scheduler.evaluate(job.id, abstract)
+
+        assert len(new) == 1
+        assert new[0].type == TaskType.COMPILE_DOCUMENTS
+        ctx = new[0].context
+        assert "abstract" in ctx
+        assert "skill" in ctx
+        assert "summary" in ctx
+        assert "sections" in ctx
+        assert ctx["abstract"]["techniques"] == ["A"]
