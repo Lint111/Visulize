@@ -63,13 +63,22 @@ def build_sections(scenes, transcript, min_section_sec=15.0):
         sections.append({"index": i, "start": start, "end": end, "duration": end - start, "transcript": transcript_text})
     merged = []
     for s in sections:
-        if merged and s["duration"] < min_section_sec:
+        if merged and merged[-1]["duration"] < min_section_sec:
+            # Current accumulated section is still too short — absorb next scene
             merged[-1]["end"] = s["end"]
             merged[-1]["duration"] = merged[-1]["end"] - merged[-1]["start"]
             if s["transcript"]:
                 merged[-1]["transcript"] += " " + s["transcript"]
         else:
-            merged.append(s)
+            merged.append(dict(s))
+    # Absorb trailing runt section into previous
+    if len(merged) > 1 and merged[-1]["duration"] < min_section_sec:
+        merged[-2]["end"] = merged[-1]["end"]
+        merged[-2]["duration"] = merged[-2]["end"] - merged[-2]["start"]
+        if merged[-1]["transcript"]:
+            merged[-2]["transcript"] += " " + merged[-1]["transcript"]
+        merged.pop()
+
     for i, s in enumerate(merged):
         s["index"] = i
         s["dir_name"] = f"{i:03d}"

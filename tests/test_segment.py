@@ -18,14 +18,18 @@ class TestBuildSections:
         assert sections[0]["transcript"] == "First part"
         assert "Second part" in sections[1]["transcript"]
 
-    def test_merges_tiny_sections(self):
-        scenes = [(0.0, 5.0), (5.0, 8.0), (8.0, 30.0)]
+    def test_merges_tiny_scenes_by_accumulated_duration(self):
+        # 6 scenes: 5s, 3s, 4s, 6s, 3s, 10s = 31s total
+        # With min=10s: [5+3+4=12s], [6+3+10=19s] → 2 sections
+        scenes = [(0.0, 5.0), (5.0, 8.0), (8.0, 12.0), (12.0, 18.0), (18.0, 21.0), (21.0, 31.0)]
         transcript = {"segments": [
-            {"start": 0.0, "end": 8.0, "text": "A"},
-            {"start": 8.0, "end": 30.0, "text": "B"},
+            {"start": 0.0, "end": 12.0, "text": "A"},
+            {"start": 12.0, "end": 31.0, "text": "B"},
         ]}
         sections = build_sections(scenes, transcript, min_section_sec=10.0)
         assert len(sections) == 2
+        assert sections[0]["duration"] == 12.0  # accumulated 5+3+4
+        assert sections[1]["start"] == 12.0
 
     def test_empty_scenes_falls_back_to_transcript_chunking(self):
         transcript = {"segments": [{"start": 0.0, "end": 60.0, "text": "All content"}]}
