@@ -118,3 +118,44 @@ class TestScheduler:
         assert "skill" in new[0].context
         assert "sections" in new[0].context
         assert new[0].context["skill"]["skill_name"] == "Test Skill"
+
+    def test_abstract_knowledge_context_includes_evidence(self, tmp_path):
+        """The abstract_knowledge context should include section keyframes and annotations for evidence linking."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "frame_paths": ["/frame_000.png", "/frame_001.png"], "transcript": "hello world", "timestamp_range": [0, 10]},
+            {"index": 1, "frame_paths": ["/frame_010.png"], "transcript": "goodbye", "timestamp_range": [10, 20]},
+        ]
+        scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Drive all tasks through to completion (but not extract_skill)
+        for _ in range(20):
+            tasks = store.load_tasks(job.id)
+            pending_or_claimed = [
+                t for t in tasks
+                if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+                and t.type != TaskType.EXTRACT_SKILL
+            ]
+            if not pending_or_claimed:
+                break
+            for t in pending_or_claimed:
+                if t.status == TaskStatus.PENDING:
+                    queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"data": "x"})
+                scheduler.evaluate(job.id, t)
+
+        # Complete extract_skill
+        tasks = store.load_tasks(job.id)
+        extract = [t for t in tasks if t.type == TaskType.EXTRACT_SKILL][0]
+        queue.claim(extract.id, job.id)
+        queue.submit_result(extract.id, job.id, result={"skill_name": "S", "steps": ["a"]})
+        new = scheduler.evaluate(job.id, extract)
+
+        abstract = new[0]
+        ctx = abstract.context
+        # Should have 2 sections with keyframe paths
+        assert len(ctx["sections"]) == 2
+        assert ctx["sections"][0]["keyframe_paths"] == ["/frame_000.png", "/frame_001.png"]
+        assert ctx["sections"][1]["keyframe_paths"] == ["/frame_010.png"]
+        # Should carry the skill result
+        assert ctx["skill"]["steps"] == ["a"]
