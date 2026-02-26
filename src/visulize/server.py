@@ -6,6 +6,7 @@ import os
 import sys
 import logging
 import concurrent.futures
+import threading
 import asyncio
 from pathlib import Path
 
@@ -27,6 +28,18 @@ logger = logging.getLogger("visulize")
 
 mcp = FastMCP("visulize")
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+
+_job_locks: dict[str, threading.Lock] = {}
+_locks_lock = threading.Lock()
+
+
+def _get_job_lock(job_id: str) -> threading.Lock:
+    """Get or create a per-job lock for concurrent access protection."""
+    with _locks_lock:
+        if job_id not in _job_locks:
+            _job_locks[job_id] = threading.Lock()
+        return _job_locks[job_id]
+
 
 DATA_DIR = Path(os.environ.get("VISULIZE_DATA_DIR", "./data"))
 
@@ -73,23 +86,25 @@ def _handle_poll_work(job_id: str, limit: int, storage: Storage) -> list[dict]:
 
 
 def _handle_claim_task(task_id: str, job_id: str, storage: Storage) -> dict:
-    queue = WorkQueue(storage)
-    task = queue.claim(task_id, job_id)
-    return task.to_dict()
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        task = queue.claim(task_id, job_id)
+        return task.to_dict()
 
 
 def _handle_submit_result(
     task_id: str, job_id: str, result: dict, storage: Storage
 ) -> dict:
-    queue = WorkQueue(storage)
-    task = queue.submit_result(task_id, job_id, result=result)
-    scheduler = Scheduler(queue, storage)
-    new_tasks = scheduler.evaluate(job_id, task)
-    return {
-        "status": "completed",
-        "task_id": task_id,
-        "spawned_tasks": [t.id for t in new_tasks],
-    }
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        task = queue.submit_result(task_id, job_id, result=result)
+        scheduler = Scheduler(queue, storage)
+        new_tasks = scheduler.evaluate(job_id, task)
+        return {
+            "status": "completed",
+            "task_id": task_id,
+            "spawned_tasks": [t.id for t in new_tasks],
+        }
 
 
 def _handle_fail_task(
@@ -120,33 +135,42 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
     output_dir = job_dir / "output"
     output_dir.mkdir(exist_ok=True)
 
-    manifest = storage.load_manifest(job_id) or {}
-    video_meta = manifest.get("video_meta", {})
     tasks = storage.load_tasks(job_id)
 
+    # Prefer COMPILE_DOCUMENTS if available (new cascade)
+    compile_docs_task = next(
+        (t for t in tasks if t.type == TaskType.COMPILE_DOCUMENTS and t.status == TaskStatus.COMPLETED),
+        None,
+    )
+    if compile_docs_task:
+        from visulize.export.documents import compile_knowledge_doc, compile_skill_doc
+        ctx = compile_docs_task.context
+        knowledge_path = compile_knowledge_doc(ctx, output_dir)
+        skill_path = compile_skill_doc(ctx, output_dir)
+        return {
+            "files": {
+                "summary": str(knowledge_path),
+                "instructions": str(knowledge_path),
+                "skill": str(skill_path),
+            }
+        }
+
+    # Fallback: legacy export from compile_summary
+    manifest = storage.load_manifest(job_id) or {}
+    video_meta = manifest.get("video_meta", {})
+
     compile_task = next(
-        (
-            t
-            for t in tasks
-            if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED
-        ),
+        (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
         None,
     )
     sections_data = compile_task.context.get("sections", []) if compile_task else []
-
     summary_text = ""
     if compile_task and compile_task.result:
         summary_text = compile_task.result.get("compiled_summary", "")
 
-    summary_path = compile_summary(
-        sections_data, video_meta, output_dir / "summary.md"
-    )
-    instructions_path = compile_instructions(
-        sections_data, video_meta, output_dir / "instructions.md"
-    )
-    skill_path = compile_skill(
-        sections_data, video_meta, summary_text, output_dir / "skill.md"
-    )
+    summary_path = compile_summary(sections_data, video_meta, output_dir / "summary.md")
+    instructions_path = compile_instructions(sections_data, video_meta, output_dir / "instructions.md")
+    skill_path = compile_skill(sections_data, video_meta, summary_text, output_dir / "skill.md")
 
     return {
         "files": {
