@@ -1,0 +1,203 @@
+"""Data models for jobs, tasks, and sections."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import StrEnum
+
+
+class JobStatus(StrEnum):
+    DOWNLOADING = "downloading"
+    TRANSCRIBING = "transcribing"
+    SEGMENTING = "segmenting"
+    EXTRACTING = "extracting"
+    READY = "ready"
+    ERROR = "error"
+
+
+class TaskType(StrEnum):
+    ANALYZE_FRAMES = "analyze_frames"
+    SUMMARIZE_TRANSCRIPT = "summarize_transcript"
+    OCR_REVIEW = "ocr_review"
+    ANNOTATE_SECTION = "annotate_section"
+    COMPILE_SUMMARY = "compile_summary"
+    EXTRACT_SKILL = "extract_skill"
+
+
+class TaskStatus(StrEnum):
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class Job:
+    id: str
+    source: str
+    status: JobStatus
+    progress: float
+    options: dict
+    created_at: str
+    updated_at: str
+    error: str | None = None
+
+    @classmethod
+    def create(cls, source: str, options: dict | None = None) -> Job:
+        now = _now_iso()
+        return cls(
+            id=uuid.uuid4().hex[:12],
+            source=source,
+            status=JobStatus.DOWNLOADING,
+            progress=0.0,
+            options=options or {},
+            created_at=now,
+            updated_at=now,
+        )
+
+    def update_status(self, status: JobStatus, progress: float | None = None) -> None:
+        self.status = status
+        if progress is not None:
+            self.progress = progress
+        self.updated_at = _now_iso()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "source": self.source,
+            "status": str(self.status),
+            "progress": self.progress,
+            "options": self.options,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Job:
+        return cls(
+            id=d["id"],
+            source=d["source"],
+            status=JobStatus(d["status"]),
+            progress=d["progress"],
+            options=d["options"],
+            created_at=d["created_at"],
+            updated_at=d["updated_at"],
+            error=d.get("error"),
+        )
+
+
+@dataclass
+class Section:
+    index: int
+    start: float
+    end: float
+    transcript: str
+    keyframe_paths: list[str] = field(default_factory=list)
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+    def to_dict(self) -> dict:
+        return {
+            "index": self.index,
+            "start": self.start,
+            "end": self.end,
+            "transcript": self.transcript,
+            "keyframe_paths": self.keyframe_paths,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Section:
+        return cls(
+            index=d["index"],
+            start=d["start"],
+            end=d["end"],
+            transcript=d["transcript"],
+            keyframe_paths=d.get("keyframe_paths", []),
+        )
+
+
+@dataclass
+class Task:
+    id: str
+    job_id: str
+    type: TaskType
+    status: TaskStatus
+    section_index: int | None
+    depends_on: list[str]
+    context: dict
+    result: dict | None = None
+    claimed_at: str | None = None
+    completed_at: str | None = None
+    error: str | None = None
+
+    @classmethod
+    def create(
+        cls,
+        job_id: str,
+        task_type: TaskType,
+        context: dict,
+        section_index: int | None = None,
+        depends_on: list[str] | None = None,
+    ) -> Task:
+        return cls(
+            id=uuid.uuid4().hex[:12],
+            job_id=job_id,
+            type=task_type,
+            status=TaskStatus.PENDING,
+            section_index=section_index,
+            depends_on=depends_on or [],
+            context=context,
+        )
+
+    def claim(self) -> None:
+        self.status = TaskStatus.CLAIMED
+        self.claimed_at = _now_iso()
+
+    def complete(self, result: dict) -> None:
+        self.status = TaskStatus.COMPLETED
+        self.result = result
+        self.completed_at = _now_iso()
+
+    def fail(self, reason: str) -> None:
+        self.status = TaskStatus.FAILED
+        self.error = reason
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "job_id": self.job_id,
+            "type": str(self.type),
+            "status": str(self.status),
+            "section_index": self.section_index,
+            "depends_on": self.depends_on,
+            "context": self.context,
+            "result": self.result,
+            "claimed_at": self.claimed_at,
+            "completed_at": self.completed_at,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Task:
+        return cls(
+            id=d["id"],
+            job_id=d["job_id"],
+            type=TaskType(d["type"]),
+            status=TaskStatus(d["status"]),
+            section_index=d.get("section_index"),
+            depends_on=d.get("depends_on", []),
+            context=d.get("context", {}),
+            result=d.get("result"),
+            claimed_at=d.get("claimed_at"),
+            completed_at=d.get("completed_at"),
+            error=d.get("error"),
+        )
