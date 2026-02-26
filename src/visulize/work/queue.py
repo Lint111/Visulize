@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from visulize.storage import Storage
 from visulize.work.models import Task, TaskType, TaskStatus
 from visulize.work.schemas import get_schema
@@ -36,8 +38,27 @@ class WorkQueue:
         self._storage.save_tasks(job_id, tasks)
         return task
 
-    def poll(self, job_id: str, limit: int = 5) -> list[Task]:
+    def poll(self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0) -> list[Task]:
         tasks = self._storage.load_tasks(job_id)
+
+        # Auto-expire stale claims
+        if claim_timeout_minutes > 0:
+            now = datetime.now(timezone.utc)
+            dirty = False
+            for t in tasks:
+                if t.status == TaskStatus.CLAIMED and t.claimed_at:
+                    try:
+                        claimed = datetime.fromisoformat(t.claimed_at)
+                        elapsed = (now - claimed).total_seconds() / 60.0
+                        if elapsed > claim_timeout_minutes:
+                            t.status = TaskStatus.PENDING
+                            t.claimed_at = None
+                            dirty = True
+                    except (ValueError, TypeError):
+                        pass
+            if dirty:
+                self._storage.save_tasks(job_id, tasks)
+
         completed_ids = {t.id for t in tasks if t.status == TaskStatus.COMPLETED}
         ready = []
         for t in tasks:
@@ -72,6 +93,19 @@ class WorkQueue:
                 claimed.append(t)
         self._storage.save_tasks(job_id, tasks)
         return claimed
+
+    def unclaim(self, task_id: str, job_id: str) -> Task:
+        """Revert a claimed task back to pending."""
+        tasks = self._storage.load_tasks(job_id)
+        for t in tasks:
+            if t.id == task_id:
+                if t.status != TaskStatus.CLAIMED:
+                    raise ValueError(f"Task {task_id} is not claimed (status={t.status})")
+                t.status = TaskStatus.PENDING
+                t.claimed_at = None
+                self._storage.save_tasks(job_id, tasks)
+                return t
+        raise ValueError(f"Task {task_id} not found")
 
     def submit_result(self, task_id: str, job_id: str, result: dict) -> Task:
         tasks = self._storage.load_tasks(job_id)

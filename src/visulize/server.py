@@ -79,9 +79,9 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
     ]
 
 
-def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False) -> list[dict]:
+def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False, claim_timeout_minutes: float = 0) -> list[dict]:
     queue = WorkQueue(storage)
-    tasks = queue.poll(job_id, limit=limit)
+    tasks = queue.poll(job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes)
     if compact:
         return [
             {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
@@ -132,6 +132,12 @@ def _handle_fail_task(
     queue = WorkQueue(storage)
     queue.fail(task_id, job_id, reason=reason)
     return {"status": "failed", "task_id": task_id}
+
+
+def _handle_unclaim_task(task_id: str, job_id: str, storage: Storage) -> dict:
+    queue = WorkQueue(storage)
+    queue.unclaim(task_id, job_id)
+    return {"status": "unclaimed", "task_id": task_id}
 
 
 def _handle_get_task(task_id: str, job_id: str, storage: Storage) -> dict:
@@ -257,17 +263,19 @@ async def list_jobs() -> list[dict]:
 
 
 @mcp.tool()
-async def poll_work(job_id: str, limit: int = 5, compact: bool = False) -> list[dict]:
+async def poll_work(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30) -> list[dict]:
     """Get pending tasks ready for the agent to work on.
 
     Returns tasks whose dependencies are satisfied. Does NOT auto-claim.
+    Stale claims older than claim_timeout_minutes are auto-reverted to pending.
 
     Args:
         job_id: The job ID.
         limit: Max number of tasks to return (default 5).
         compact: If true, return only id/type/section_index/status (no context payloads).
+        claim_timeout_minutes: Auto-expire claims older than this (minutes). Default 30. Set 0 to disable.
     """
-    return _handle_poll_work(job_id, limit, _get_storage(), compact=compact)
+    return _handle_poll_work(job_id, limit, _get_storage(), compact=compact, claim_timeout_minutes=claim_timeout_minutes)
 
 
 @mcp.tool()
@@ -294,6 +302,19 @@ async def batch_claim_tasks(task_ids: list[str], job_id: str, compact: bool = Fa
         compact: If true, return only id/type/section_index/status (no context payloads).
     """
     return _handle_batch_claim(task_ids, job_id, _get_storage(), compact=compact)
+
+
+@mcp.tool()
+async def unclaim_task(task_id: str, job_id: str) -> dict:
+    """Manually unclaim a stuck task, reverting it to pending.
+
+    Use when an orchestrator session died and left tasks claimed forever.
+
+    Args:
+        task_id: The task ID to unclaim.
+        job_id: The job this task belongs to.
+    """
+    return _handle_unclaim_task(task_id, job_id, _get_storage())
 
 
 @mcp.tool()

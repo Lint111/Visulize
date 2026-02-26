@@ -1,5 +1,7 @@
 """Tests for task dependency scheduler."""
 
+import pytest
+
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler, _redistribute_frames
 from visulize.work.models import Job, TaskType, TaskStatus, Section
@@ -495,3 +497,60 @@ class TestRedistributeFrames:
         subs = [{}, {}]
         _redistribute_frames(subs, [])
         assert "frame_paths" not in subs[0]
+
+
+class TestClaimExpiry:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        return store, job, queue
+
+    def test_stale_claim_reverted_on_poll(self, tmp_path):
+        """A claimed task older than the timeout should be reverted to pending on poll."""
+        store, job, queue = self._setup(tmp_path)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+        queue.claim(t.id, job.id)
+
+        # Backdate claimed_at to a very old timestamp
+        tasks = store.load_tasks(job.id)
+        for task in tasks:
+            if task.id == t.id:
+                task.claimed_at = "2020-01-01T00:00:00+00:00"
+        store.save_tasks(job.id, tasks)
+
+        # Poll with a 30-minute timeout — the stale claim should be reverted
+        ready = queue.poll(job.id, limit=5, claim_timeout_minutes=30)
+        assert len(ready) == 1
+        assert ready[0].id == t.id
+
+    def test_fresh_claim_not_reverted(self, tmp_path):
+        """A recently claimed task should NOT be reverted on poll."""
+        store, job, queue = self._setup(tmp_path)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={"y": 2})
+        queue.claim(t1.id, job.id)
+
+        # Poll with timeout — t1 was just claimed, should stay claimed
+        ready = queue.poll(job.id, limit=5, claim_timeout_minutes=30)
+        assert len(ready) == 1
+        assert ready[0].id == t2.id  # Only the pending task
+
+    def test_unclaim_task(self, tmp_path):
+        """Unclaiming a claimed task reverts it to pending with no claimed_at."""
+        store, job, queue = self._setup(tmp_path)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id)
+
+        result = queue.unclaim(t.id, job.id)
+        assert result.status == TaskStatus.PENDING
+        assert result.claimed_at is None
+
+    def test_unclaim_non_claimed_raises(self, tmp_path):
+        """Unclaiming a non-claimed task raises ValueError."""
+        store, job, queue = self._setup(tmp_path)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+
+        with pytest.raises(ValueError, match="not claimed"):
+            queue.unclaim(t.id, job.id)

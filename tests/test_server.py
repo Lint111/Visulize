@@ -17,6 +17,7 @@ from visulize.server import (
     _handle_get_task,
     _handle_get_manifest,
     _handle_export_artifacts,
+    _handle_unclaim_task,
 )
 
 
@@ -104,3 +105,15 @@ class TestServerHandlers:
         assert "summary" in result["files"]
         assert "instructions" in result["files"]
         assert "skill" in result["files"]
+
+    def test_handle_unclaim_task(self, tmp_path):
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+        queue.claim(t.id, job.id)
+
+        result = _handle_unclaim_task(t.id, job.id, store)
+        assert result["status"] == "unclaimed"
+        assert result["task_id"] == t.id
