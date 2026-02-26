@@ -1,0 +1,121 @@
+"""End-to-end integration test of the full pipeline + work queue cycle."""
+
+from unittest.mock import patch
+from pathlib import Path
+
+from visulize.storage import Storage
+from visulize.work.models import Job, TaskType, TaskStatus
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
+from visulize.pipeline.runner import run_pipeline
+from visulize.server import (
+    _handle_poll_work,
+    _handle_claim_task,
+    _handle_submit_result,
+    _handle_export_artifacts,
+)
+
+
+class TestEndToEnd:
+    @patch("visulize.pipeline.runner.extract_keyframes")
+    @patch("visulize.pipeline.runner.build_sections")
+    @patch("visulize.pipeline.runner.detect_scenes")
+    @patch("visulize.pipeline.runner.get_transcript")
+    @patch("visulize.pipeline.runner.download_video")
+    def test_full_cycle(self, mock_dl, mock_tr, mock_sc, mock_sect, mock_ex, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        store.save_job(job)
+
+        # Create a fake .mp4 so _find_video succeeds
+        job_dir = store.get_job_dir(job.id)
+        (job_dir / "test.mp4").write_bytes(b"\x00")
+
+        mock_dl.return_value = {"id": "test", "title": "Test", "duration": 20}
+        mock_tr.return_value = {
+            "language": "en",
+            "segments": [{"start": 0, "end": 20, "text": "content"}],
+        }
+        mock_sc.return_value = [(0.0, 20.0)]
+        mock_sect.return_value = [
+            {
+                "index": 0,
+                "start": 0.0,
+                "end": 20.0,
+                "transcript": "content",
+                "dir_name": "000",
+                "timestamp_range": [0.0, 20.0],
+            },
+        ]
+        mock_ex.return_value = [{"path": "/f.png", "timestamp": 10.0}]
+
+        # 1. Run pipeline — creates initial tasks
+        run_pipeline(job.id, store)
+        assert store.load_job(job.id).status.value == "ready"
+
+        # 2. Agent polls work — should get analyze_frames + summarize_transcript
+        tasks = _handle_poll_work(job.id, 10, store)
+        assert len(tasks) == 2
+        task_types = {t["type"] for t in tasks}
+        assert "analyze_frames" in task_types
+        assert "summarize_transcript" in task_types
+
+        # 3. Agent claims and completes analyze_frames
+        analyze = [t for t in tasks if t["type"] == "analyze_frames"][0]
+        _handle_claim_task(analyze["id"], job.id, store)
+        _handle_submit_result(
+            analyze["id"],
+            job.id,
+            {"analysis": {"description": "Shows Unity editor"}},
+            store,
+        )
+
+        # 4. Agent claims and completes summarize_transcript
+        summarize = [t for t in tasks if t["type"] == "summarize_transcript"][0]
+        _handle_claim_task(summarize["id"], job.id, store)
+        r = _handle_submit_result(
+            summarize["id"],
+            job.id,
+            {"summary": {"text": "Intro to shaders"}},
+            store,
+        )
+        # Both analyze + summarize done => annotate_section should spawn
+        assert len(r["spawned_tasks"]) == 1
+
+        # 5. Complete annotate_section
+        tasks2 = _handle_poll_work(job.id, 10, store)
+        annotate = [t for t in tasks2 if t["type"] == "annotate_section"][0]
+        _handle_claim_task(annotate["id"], job.id, store)
+        r2 = _handle_submit_result(annotate["id"], job.id, {"annotations": []}, store)
+        # All annotate tasks done => compile_summary should spawn
+        assert len(r2["spawned_tasks"]) == 1
+
+        # 6. Complete compile_summary
+        tasks3 = _handle_poll_work(job.id, 10, store)
+        compile_t = [t for t in tasks3 if t["type"] == "compile_summary"][0]
+        _handle_claim_task(compile_t["id"], job.id, store)
+        r3 = _handle_submit_result(
+            compile_t["id"], job.id, {"compiled_summary": "Full summary text"}, store
+        )
+        # compile_summary done => extract_skill should spawn
+        assert len(r3["spawned_tasks"]) == 1
+
+        # 7. Complete extract_skill
+        tasks4 = _handle_poll_work(job.id, 10, store)
+        extract = [t for t in tasks4 if t["type"] == "extract_skill"][0]
+        _handle_claim_task(extract["id"], job.id, store)
+        _handle_submit_result(
+            extract["id"], job.id, {"skill_content": "..."}, store
+        )
+
+        # 8. Export artifacts
+        result = _handle_export_artifacts(job.id, store)
+        assert Path(result["files"]["summary"]).name == "summary.md"
+        assert Path(result["files"]["instructions"]).name == "instructions.md"
+        assert Path(result["files"]["skill"]).name == "skill.md"
+
+        # 9. All tasks should be completed
+        all_tasks = store.load_tasks(job.id)
+        assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
+        # analyze_frames + summarize_transcript + annotate_section + compile_summary + extract_skill = 5
+        assert len(all_tasks) == 5
