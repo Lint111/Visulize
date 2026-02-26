@@ -358,6 +358,100 @@ class TestScheduler:
         analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
         assert analyze[0].context["transcript"] == "real content"
 
+    def test_compile_summary_waits_for_all_refine_scenes(self, tmp_path):
+        """compile_summary must not spawn until ALL refine_scenes tasks complete.
+
+        In streaming mode, refine_scenes tasks finish at different times.
+        When the first refine_scenes completes and its annotate_sections finish,
+        _try_spawn_compile must NOT fire — more annotate_sections will appear
+        from later refine_scenes.
+        """
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create 2 REFINE_SCENES tasks (streaming pipeline scenario)
+        r1 = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=0,
+            context={
+                "chunk_index": 0,
+                "frame_paths": ["/f0.png"],
+                "transcript": "chunk zero",
+                "timestamp_range": [0, 30],
+            },
+        )
+        r2 = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=1,
+            context={
+                "chunk_index": 1,
+                "frame_paths": ["/f1.png"],
+                "transcript": "chunk one",
+                "timestamp_range": [30, 60],
+            },
+        )
+
+        # Complete r1 — spawns analyze + summarize for section 0
+        queue.claim(r1.id, job.id)
+        queue.submit_result(r1.id, job.id, result={
+            "sections": [
+                {"frame_paths": ["/f0.png"], "transcript": "chunk zero", "timestamp_range": [0, 30]},
+            ],
+        })
+        scheduler.evaluate(job.id, r1)
+
+        # Drive r1's section through analyze → summarize → annotate → complete
+        tasks = store.load_tasks(job.id)
+        for t in [t for t in tasks if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)]:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+            scheduler.evaluate(job.id, t)
+
+        tasks = store.load_tasks(job.id)
+        annotate_r1 = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION][0]
+        queue.claim(annotate_r1.id, job.id)
+        queue.submit_result(annotate_r1.id, job.id, result={"annotations": []})
+        scheduler.evaluate(job.id, annotate_r1)
+
+        # compile_summary should NOT exist yet — r2 is still pending
+        tasks = store.load_tasks(job.id)
+        assert not any(t.type == TaskType.COMPILE_SUMMARY for t in tasks), \
+            "compile_summary spawned prematurely while r2 is still pending"
+
+        # Now complete r2 — spawns analyze + summarize for section 100
+        queue.claim(r2.id, job.id)
+        queue.submit_result(r2.id, job.id, result={
+            "sections": [
+                {"frame_paths": ["/f1.png"], "transcript": "chunk one", "timestamp_range": [30, 60]},
+            ],
+        })
+        scheduler.evaluate(job.id, r2)
+
+        # Drive r2's section through analyze → summarize → annotate → complete
+        tasks = store.load_tasks(job.id)
+        pending_analyze_summarize = [
+            t for t in tasks
+            if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)
+            and t.status == TaskStatus.PENDING
+        ]
+        for t in pending_analyze_summarize:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+            scheduler.evaluate(job.id, t)
+
+        tasks = store.load_tasks(job.id)
+        annotate_r2 = [
+            t for t in tasks
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.PENDING
+        ][0]
+        queue.claim(annotate_r2.id, job.id)
+        queue.submit_result(annotate_r2.id, job.id, result={"annotations": []})
+        scheduler.evaluate(job.id, annotate_r2)
+
+        # NOW compile_summary should exist — both refine_scenes complete, all annotates done
+        tasks = store.load_tasks(job.id)
+        assert any(t.type == TaskType.COMPILE_SUMMARY for t in tasks), \
+            "compile_summary should exist after all refine_scenes and annotate_sections complete"
+
     def test_task_context_includes_result_schema(self, tmp_path):
         """Tasks should include result_schema in their context."""
         store, job, queue, scheduler = self._setup(tmp_path)

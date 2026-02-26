@@ -196,6 +196,12 @@ class Scheduler:
 
     def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn compile_summary if ALL annotate_section tasks are done."""
+        # Guard: if any refine_scenes tasks exist and aren't all completed,
+        # more annotate_sections may still appear.
+        refine_tasks = [t for t in tasks if t.type == TaskType.REFINE_SCENES]
+        if refine_tasks and not all(t.status == TaskStatus.COMPLETED for t in refine_tasks):
+            return []
+
         annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
         if not annotate_tasks:
             return []
