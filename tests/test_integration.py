@@ -114,18 +114,27 @@ class TestEndToEnd:
         tasks5 = _handle_poll_work(job.id, 10, store)
         abstract = [t for t in tasks5 if t["type"] == "abstract_knowledge"][0]
         _handle_claim_task(abstract["id"], job.id, store)
-        _handle_submit_result(
+        r5 = _handle_submit_result(
             abstract["id"], job.id, {"techniques": [], "visual_target": {}}, store
         )
+        # abstract_knowledge done => compile_documents should spawn
+        assert len(r5["spawned_tasks"]) == 1
 
-        # 9. Export artifacts
+        # 9. Complete compile_documents
+        tasks6 = _handle_poll_work(job.id, 10, store)
+        compile_doc = [t for t in tasks6 if t["type"] == "compile_documents"][0]
+        _handle_claim_task(compile_doc["id"], job.id, store)
+        _handle_submit_result(
+            compile_doc["id"], job.id, {"documents": ["knowledge.md", "skill.md"]}, store
+        )
+
+        # 10. Export artifacts
         result = _handle_export_artifacts(job.id, store)
-        assert Path(result["files"]["summary"]).name == "summary.md"
-        assert Path(result["files"]["instructions"]).name == "instructions.md"
+        assert Path(result["files"]["summary"]).name in ("summary.md", "knowledge.md")
         assert Path(result["files"]["skill"]).name == "skill.md"
 
-        # 10. All tasks should be completed
+        # 11. All tasks should be completed
         all_tasks = store.load_tasks(job.id)
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
-        # analyze + summarize + annotate + compile + extract + abstract = 6
-        assert len(all_tasks) == 6
+        # analyze + summarize + annotate + compile + extract + abstract + compile_documents = 7
+        assert len(all_tasks) == 7
