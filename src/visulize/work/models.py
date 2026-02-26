@@ -18,6 +18,7 @@ class JobStatus(StrEnum):
 
 
 class TaskType(StrEnum):
+    REFINE_SCENES = "refine_scenes"
     ANALYZE_FRAMES = "analyze_frames"
     SUMMARIZE_TRANSCRIPT = "summarize_transcript"
     OCR_REVIEW = "ocr_review"
@@ -25,6 +26,7 @@ class TaskType(StrEnum):
     COMPILE_SUMMARY = "compile_summary"
     EXTRACT_SKILL = "extract_skill"
     ABSTRACT_KNOWLEDGE = "abstract_knowledge"
+    COMPILE_DOCUMENTS = "compile_documents"
 
 
 class TaskStatus(StrEnum):
