@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from visulize.storage import Storage
 from visulize.work.models import Job, Task, TaskType, Section
+from visulize.topic_index import TopicIndex
 
 
 class TestStorage:
@@ -111,3 +112,31 @@ class TestStorage:
         store.save_transcript(job.id, transcript)
         loaded = store.load_transcript(job.id)
         assert loaded["segments"][0]["text"] == "hello"
+
+
+class TestTopicIndexStorage:
+    def test_save_and_load(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        idx = TopicIndex()
+        idx.add("Color Ramp", task_id="t1", section_index=0)
+        idx.add("Noise Texture", task_id="t2", section_index=1)
+        store.save_topic_index(job.id, idx)
+
+        loaded = store.load_topic_index(job.id)
+        assert loaded is not None
+        assert len(loaded._entries) == 2
+        assert loaded.to_dict() == idx.to_dict()
+
+    def test_load_returns_none_when_missing(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        assert store.load_topic_index(job.id) is None
+
+    def test_load_returns_none_on_unknown_job(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        result = store.load_topic_index("nonexistent")
+        assert result is None

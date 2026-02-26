@@ -172,3 +172,22 @@ class Storage:
         if not path.exists():
             return None
         return json.loads(path.read_text())
+
+    # --- Topic Index ---
+
+    def save_topic_index(self, job_id: str, index) -> None:
+        from visulize.topic_index import TopicIndex
+        job_dir = self.get_job_dir(job_id)
+        (job_dir / "topic_index.json").write_text(
+            json.dumps(index.to_dict(), indent=2)
+        )
+
+    def load_topic_index(self, job_id: str):
+        from visulize.topic_index import TopicIndex
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "topic_index.json"
+        if not path.exists():
+            return None
+        return TopicIndex.from_dict(json.loads(path.read_text()))
