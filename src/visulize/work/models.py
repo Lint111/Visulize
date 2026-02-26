@@ -24,6 +24,7 @@ class TaskType(StrEnum):
     ANNOTATE_SECTION = "annotate_section"
     COMPILE_SUMMARY = "compile_summary"
     EXTRACT_SKILL = "extract_skill"
+    ABSTRACT_KNOWLEDGE = "abstract_knowledge"
 
 
 class TaskStatus(StrEnum):
