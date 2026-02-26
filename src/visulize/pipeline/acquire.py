@@ -1,0 +1,90 @@
+"""Video acquisition: download and transcribe."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import logging
+from pathlib import Path
+
+logger = logging.getLogger("visulize.acquire")
+
+
+def download_video(source: str, output_dir: Path) -> dict:
+    """Download video via yt-dlp or reference local file."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    is_url = source.startswith("http")
+
+    if is_url:
+        cmd = [
+            "yt-dlp",
+            "--write-subs", "--write-auto-subs", "--sub-lang", "en",
+            "--write-info-json", "--write-thumbnail",
+            "--merge-output-format", "mp4",
+            "-o", str(output_dir / "%(id)s.%(ext)s"),
+            source,
+        ]
+        logger.info("Downloading: %s", source)
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        info_files = list(output_dir.glob("*.info.json"))
+        if info_files:
+            return json.loads(info_files[0].read_text())
+        return {"id": "unknown", "title": "Unknown"}
+    else:
+        local_path = Path(source)
+        return {"id": local_path.stem, "title": local_path.stem, "local_path": str(local_path)}
+
+
+def parse_vtt(vtt_path: Path) -> list[dict]:
+    """Parse a WebVTT subtitle file into segments."""
+    content = vtt_path.read_text(encoding="utf-8")
+    segments = []
+    time_pattern = re.compile(
+        r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})"
+    )
+    lines = content.split("\n")
+    i = 0
+    while i < len(lines):
+        match = time_pattern.match(lines[i].strip())
+        if match:
+            h1, m1, s1, ms1, h2, m2, s2, ms2 = match.groups()
+            start = int(h1) * 3600 + int(m1) * 60 + int(s1) + int(ms1) / 1000
+            end = int(h2) * 3600 + int(m2) * 60 + int(s2) + int(ms2) / 1000
+            i += 1
+            text_lines = []
+            while i < len(lines) and lines[i].strip():
+                text_lines.append(lines[i].strip())
+                i += 1
+            text = " ".join(text_lines)
+            if text:
+                segments.append({"start": start, "end": end, "text": text})
+        else:
+            i += 1
+    return segments
+
+
+def transcribe_local(video_path: Path, model_size: str = "base") -> dict:
+    """Transcribe video audio using faster-whisper (local)."""
+    from faster_whisper import WhisperModel
+    logger.info("Transcribing with whisper model=%s: %s", model_size, video_path)
+    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    segments_iter, info = model.transcribe(str(video_path), word_timestamps=True)
+    segments = []
+    for seg in segments_iter:
+        segments.append({
+            "start": seg.start, "end": seg.end, "text": seg.text.strip(),
+            "words": [{"word": w.word, "start": w.start, "end": w.end} for w in (seg.words or [])],
+        })
+    return {"language": info.language, "segments": segments}
+
+
+def get_transcript(video_dir: Path, video_path: Path, whisper_model: str = "base") -> dict:
+    """Get transcript -- prefer existing subtitles, fall back to whisper."""
+    for ext in ("*.vtt", "*.srt"):
+        sub_files = list(video_dir.glob(ext))
+        if sub_files:
+            logger.info("Using existing subtitles: %s", sub_files[0])
+            segments = parse_vtt(sub_files[0])
+            return {"language": "en", "segments": segments, "source": "subtitles"}
+    return transcribe_local(video_path, model_size=whisper_model)
