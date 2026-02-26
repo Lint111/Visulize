@@ -220,6 +220,12 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
             )
             if result_ctx is not None:
                 ctx = result_ctx
+
+        # Load topic index for canonical technique mapping
+        topic_idx = storage.load_topic_index(job_id)
+        if topic_idx is not None:
+            ctx["topic_index"] = topic_idx.to_dict()
+
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
         return {

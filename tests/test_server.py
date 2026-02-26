@@ -245,3 +245,38 @@ class TestServerHandlers:
         assert "context" in result
         assert result["context"]["payload"] == "data"
         assert "depends_on" in result
+
+    def test_export_includes_topic_index(self, tmp_path):
+        """export_artifacts should load topic index and include it in the export context."""
+        from visulize.topic_index import TopicIndex
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=[])]
+        store.save_manifest(job.id, sections, {"title": "Test", "url": ""})
+
+        # Save a topic index
+        idx = TopicIndex()
+        idx.add("Color Ramp", task_id="t1", section_index=0)
+        entry = list(idx._entries.values())[0]
+        entry["category"] = "node"
+        store.save_topic_index(job.id, idx)
+
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.COMPILE_DOCUMENTS,
+            context={
+                "video_meta": {"title": "Test", "url": ""},
+                "summary": {"compiled_summary": "Summary text"},
+                "abstract": {},
+                "skill": {},
+                "sections": [],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"status": "complete"})
+
+        result = _handle_export_artifacts(job.id, store)
+        knowledge_text = Path(result["files"]["summary"]).read_text()
+        assert "Key Topics" in knowledge_text
+        assert "Color Ramp" in knowledge_text
