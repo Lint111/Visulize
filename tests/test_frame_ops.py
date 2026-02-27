@@ -1,4 +1,4 @@
-"""Tests for frame operations -- crop and grid_split."""
+"""Tests for frame operations -- crop, grid_split, numbered_callouts, composite."""
 
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from visulize.pipeline.frame_ops import crop, grid_split
+from visulize.pipeline.frame_ops import crop, grid_split, numbered_callouts, composite
 
 
 # ---------------------------------------------------------------------------
@@ -174,3 +174,65 @@ class TestGridSplit:
             col_widths[t["col"]] = tile_img.shape[1]
         assert sum(row_heights.values()) == 101
         assert sum(col_widths.values()) == 203
+
+
+# ===================================================================
+# TestNumberedCallouts
+# ===================================================================
+
+class TestNumberedCallouts:
+    def test_callouts_returns_path(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=100, w=200)
+        points = [{"x": 50, "y": 50, "label": "A"}, {"x": 100, "y": 30, "label": "B"}]
+        out = numbered_callouts(frame, points)
+        assert out.exists()
+        assert "_callouts" in out.name
+
+    def test_callouts_preserves_dimensions(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=120, w=160)
+        points = [{"x": 40, "y": 60, "label": "Center"}]
+        out = numbered_callouts(frame, points)
+        result = cv2.imread(str(out))
+        assert result.shape[:2] == (120, 160)
+
+    def test_callouts_empty_points(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=80, w=80)
+        out = numbered_callouts(frame, [])
+        assert out.exists()
+        result = cv2.imread(str(out))
+        assert result.shape[:2] == (80, 80)
+
+
+# ===================================================================
+# TestComposite
+# ===================================================================
+
+class TestComposite:
+    def test_single_crop(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=200, w=300)
+        ops = [{"type": "crop", "x": 10, "y": 10, "w": 100, "h": 50}]
+        out = composite(frame, ops)
+        result = cv2.imread(str(out))
+        assert result.shape[:2] == (50, 100)
+
+    def test_chain_crop_then_callout(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=200, w=300)
+        ops = [
+            {"type": "crop", "x": 0, "y": 0, "w": 150, "h": 100},
+            {"type": "numbered_callout", "points": [{"x": 30, "y": 30, "label": "X"}]},
+        ]
+        out = composite(frame, ops)
+        result = cv2.imread(str(out))
+        # After crop the dimensions should be 100x150; callout preserves them.
+        assert result.shape[:2] == (100, 150)
+
+    def test_empty_ops_returns_copy(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=50, w=50)
+        out = composite(frame, [])
+        assert out.exists()
+        assert out != frame  # Must be a different file (copy, not the original).
+
+    def test_unknown_op_raises(self, tmp_path):
+        frame = _make_frame(tmp_path, "frame.png", h=50, w=50)
+        with pytest.raises(ValueError, match="Unknown operation"):
+            composite(frame, [{"type": "bogus"}])
