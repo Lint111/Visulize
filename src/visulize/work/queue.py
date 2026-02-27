@@ -189,6 +189,20 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    def revert_task(self, task_id: str, job_id: str) -> Task:
+        """Revert a completed/failed task to pending, clearing its result."""
+        tasks = self._storage.load_tasks(job_id)
+        task = next((t for t in tasks if t.id == task_id), None)
+        if task is None:
+            raise ValueError(f"Task {task_id} not found")
+        task.status = TaskStatus.PENDING
+        task.result = None
+        task.completed_at = None
+        task.claimed_at = None
+        task.error = None
+        self._storage.save_tasks(job_id, tasks)
+        return task
+
     def get_task(self, task_id: str, job_id: str) -> Task | None:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:

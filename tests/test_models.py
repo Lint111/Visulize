@@ -76,6 +76,23 @@ class TestTask:
         assert restored.type == task.type
         assert restored.depends_on == ["task-a", "task-b"]
 
+    def test_task_from_dict_handles_unknown_status(self):
+        task_dict = {
+            "id": "abc123",
+            "job_id": "job1",
+            "type": "analyze_frames",
+            "status": "in_progress",  # Invalid — not a valid TaskStatus value
+            "section_index": 0,
+            "depends_on": [],
+            "context": {},
+            "result": None,
+            "claimed_at": None,
+            "completed_at": None,
+            "error": None,
+        }
+        task = Task.from_dict(task_dict)
+        assert task.status == TaskStatus.PENDING
+
 
 class TestSection:
     def test_create_section(self):

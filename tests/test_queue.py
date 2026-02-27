@@ -81,3 +81,19 @@ class TestWorkQueue:
         assert counts["pending"] == 1
         assert counts["completed"] == 1
         assert counts["total"] == 2
+
+    def test_revert_task_resets_to_pending(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1}, section_index=0)
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"analysis": {"section_topic": "test"}})
+
+        reverted = queue.revert_task(t.id, job.id)
+        assert reverted.status == TaskStatus.PENDING
+        assert reverted.result is None
+        assert reverted.completed_at is None
+        assert reverted.claimed_at is None
+        assert reverted.error is None

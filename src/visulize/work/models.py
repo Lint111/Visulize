@@ -195,11 +195,21 @@ class Task:
 
     @classmethod
     def from_dict(cls, d: dict) -> Task:
+        try:
+            status = TaskStatus(d["status"])
+        except ValueError:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Unknown task status '%s' for task %s, defaulting to PENDING",
+                d["status"], d.get("id"),
+            )
+            status = TaskStatus.PENDING
+
         return cls(
             id=d["id"],
             job_id=d["job_id"],
             type=TaskType(d["type"]),
-            status=TaskStatus(d["status"]),
+            status=status,
             section_index=d.get("section_index"),
             depends_on=d.get("depends_on", []),
             context=d.get("context", {}),

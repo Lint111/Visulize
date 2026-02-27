@@ -217,6 +217,33 @@ def _handle_batch_submit(
         }
 
 
+_MAX_POLL_RESPONSE_CHARS = 200_000
+
+
+def _truncate_poll_response(response: dict, max_chars: int = _MAX_POLL_RESPONSE_CHARS) -> dict:
+    """If response exceeds max_chars, progressively strip context from tasks."""
+    import json
+    serialized = json.dumps(response, default=str)
+    if len(serialized) <= max_chars:
+        return response
+
+    # Phase 1: Strip context payloads, keep keys list
+    for task in response.get("tasks", []):
+        if "context" in task:
+            ctx_keys = list(task["context"].keys()) if isinstance(task["context"], dict) else []
+            task["context"] = {"_truncated": True, "keys": ctx_keys}
+
+    serialized = json.dumps(response, default=str)
+    if len(serialized) <= max_chars:
+        return response
+
+    # Phase 2: Remove context entirely
+    for task in response.get("tasks", []):
+        task.pop("context", None)
+
+    return response
+
+
 def _handle_poll_and_claim(
     job_id: str, limit: int, storage: Storage, compact: bool = False,
     claim_timeout_minutes: float = 0,
@@ -244,7 +271,31 @@ def _handle_poll_and_claim(
                 groups[key] = []
             groups[key].append(t.id)
 
-    return {"tasks": task_list, "groups": groups}
+    return _truncate_poll_response({"tasks": task_list, "groups": groups})
+
+
+def _handle_revert_task(
+    task_id: str, job_id: str, cascade: bool, storage: Storage,
+) -> dict:
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        reverted = queue.revert_task(task_id, job_id)
+
+        deleted_ids = []
+        if cascade:
+            tasks = storage.load_tasks(job_id)
+            downstream = [t for t in tasks if task_id in (t.depends_on or [])]
+            for dt in downstream:
+                dt.status = TaskStatus.FAILED
+                dt.error = f"Cascade-reverted: parent {task_id} was reverted"
+                storage.update_task(job_id, dt)
+                deleted_ids.append(dt.id)
+
+        return {
+            "status": "reverted",
+            "task_id": task_id,
+            "cascade_affected": deleted_ids,
+        }
 
 
 def _handle_release_task(
@@ -486,6 +537,18 @@ async def unclaim_task(task_id: str, job_id: str) -> dict:
 
 
 @mcp.tool()
+async def revert_task(task_id: str, job_id: str, cascade: bool = False) -> dict:
+    """Revert a completed task to pending, clearing its result.
+
+    Args:
+        task_id: The task to revert.
+        job_id: The job ID.
+        cascade: If true, also mark tasks spawned by this one as failed.
+    """
+    return _handle_revert_task(task_id, job_id, cascade, _get_storage())
+
+
+@mcp.tool()
 async def batch_submit(submissions: list[dict], job_id: str) -> dict:
     """Submit results for multiple tasks in one call. Order matters for dependency chains.
 
@@ -497,6 +560,31 @@ async def batch_submit(submissions: list[dict], job_id: str) -> dict:
         job_id: The job ID.
     """
     return _handle_batch_submit(submissions, job_id, _get_storage())
+
+
+def _parse_batch_file(file_path: str) -> list[dict]:
+    """Parse a batch results file. Supports dict {task_id: result} or list [{task_id, result}]."""
+    import json
+    from pathlib import Path
+    data = json.loads(Path(file_path).read_text())
+    if isinstance(data, dict):
+        return [{"task_id": tid, "result": result} for tid, result in data.items()]
+    elif isinstance(data, list):
+        return data
+    raise ValueError(f"Unexpected batch file format: {type(data)}")
+
+
+@mcp.tool()
+async def batch_submit_from_file(file_path: str, job_id: str) -> dict:
+    """Submit multiple task results from a local JSON file.
+
+    Args:
+        file_path: Path to JSON file with results.
+        job_id: The job ID.
+    """
+    storage = _get_storage()
+    submissions = _parse_batch_file(file_path)
+    return _handle_batch_submit(submissions, job_id, storage)
 
 
 @mcp.tool()

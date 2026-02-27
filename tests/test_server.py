@@ -27,6 +27,9 @@ from visulize.server import (
     _handle_poll_and_claim,
     _handle_release_task,
     _handle_search_tasks,
+    _handle_revert_task,
+    _truncate_poll_response,
+    _parse_batch_file,
 )
 
 
@@ -440,6 +443,88 @@ class TestServerHandlers:
         assert ops_data["operations"][0]["abstract"]["name"] == "add_primitive_shape"
         assert ops_data["operations"][0]["abstract"]["category"] == "scene_object_management"
         assert ops_data["sequences"][0]["abstract"]["workflow_pattern"] == "mesh_modeling"
+
+    def test_handle_revert_task(self, tmp_path):
+        """revert_task should reset a completed task to pending."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={"x": 1})
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"analysis": "done"})
+
+        result = _handle_revert_task(t.id, job.id, False, store)
+        assert result["status"] == "reverted"
+        assert result["task_id"] == t.id
+        assert result["cascade_affected"] == []
+
+        # Verify task is actually pending in storage
+        reverted = queue.get_task(t.id, job.id)
+        assert reverted.status == TaskStatus.PENDING
+        assert reverted.result is None
+
+    def test_handle_revert_task_cascade(self, tmp_path):
+        """revert_task with cascade=True should fail downstream tasks."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        t2 = queue.create_task(job.id, TaskType.ANNOTATE_SECTION, context={}, depends_on=[t1.id])
+        queue.claim(t1.id, job.id)
+        queue.submit_result(t1.id, job.id, result={"analysis": "x"})
+
+        result = _handle_revert_task(t1.id, job.id, True, store)
+        assert result["status"] == "reverted"
+        assert t2.id in result["cascade_affected"]
+
+        # Downstream task should be failed
+        downstream = queue.get_task(t2.id, job.id)
+        assert downstream.status == TaskStatus.FAILED
+        assert "Cascade-reverted" in downstream.error
+
+    def test_truncate_poll_response_strips_large_context(self):
+        """_truncate_poll_response should strip context when response is too large."""
+        import json
+
+        tasks = [{"id": f"t{i}", "type": "analyze", "context": {"data": "x" * 50000}} for i in range(10)]
+        response = {"tasks": tasks, "groups": {}}
+        truncated = _truncate_poll_response(response, max_chars=200_000)
+        assert len(json.dumps(truncated, default=str)) <= 200_000
+        # Context should be truncated
+        for t in truncated["tasks"]:
+            if "context" in t:
+                assert t["context"].get("_truncated") is True or "context" not in t
+
+    def test_truncate_poll_response_passes_small(self):
+        """_truncate_poll_response should pass through small responses unchanged."""
+        response = {"tasks": [{"id": "t1", "context": {"small": "data"}}], "groups": {}}
+        truncated = _truncate_poll_response(response)
+        assert truncated["tasks"][0]["context"] == {"small": "data"}
+
+    def test_parse_batch_file_dict_format(self, tmp_path):
+        """_parse_batch_file should handle dict format {task_id: result}."""
+        import json
+
+        data = {"task_1": {"key": "val1"}, "task_2": {"key": "val2"}}
+        f = tmp_path / "results.json"
+        f.write_text(json.dumps(data))
+        parsed = _parse_batch_file(str(f))
+        assert len(parsed) == 2
+        ids = {p["task_id"] for p in parsed}
+        assert ids == {"task_1", "task_2"}
+
+    def test_parse_batch_file_list_format(self, tmp_path):
+        """_parse_batch_file should handle list format [{task_id, result}]."""
+        import json
+
+        data = [{"task_id": "t1", "result": {"k": "v"}}]
+        f = tmp_path / "results.json"
+        f.write_text(json.dumps(data))
+        parsed = _parse_batch_file(str(f))
+        assert len(parsed) == 1
+        assert parsed[0]["task_id"] == "t1"
 
 
 def _make_frame(tmp_path, w=200, h=100):
