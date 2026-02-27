@@ -603,6 +603,70 @@ async def annotate_frame(frame_path: str, annotations: list[dict]) -> dict:
 
 
 @mcp.tool()
+async def crop_frame(frame_path: str, x: int, y: int, w: int, h: int) -> dict:
+    """Crop a rectangular region from a frame at full resolution.
+
+    Use this to isolate specific areas like node editor regions,
+    parameter panels, or individual node clusters.
+
+    Args:
+        frame_path: Absolute path to the frame image.
+        x: Left edge of the crop region (pixels).
+        y: Top edge of the crop region (pixels).
+        w: Width of the crop region (pixels).
+        h: Height of the crop region (pixels).
+    """
+    import cv2
+    from visulize.pipeline.frame_ops import crop
+
+    output = crop(Path(frame_path), x=x, y=y, w=w, h=h)
+    img = cv2.imread(str(output))
+    dims = [img.shape[1], img.shape[0]] if img is not None else [w, h]
+    return {"cropped_path": str(output), "dimensions": dims}
+
+
+@mcp.tool()
+async def grid_split_frame(frame_path: str, rows: int = 2, cols: int = 2) -> dict:
+    """Split a frame into a grid of tiles for detailed inspection.
+
+    Useful for dense node graphs where the full frame is too
+    information-dense to read labels and parameter values.
+
+    Args:
+        frame_path: Absolute path to the frame image.
+        rows: Number of rows in the grid (default 2).
+        cols: Number of columns in the grid (default 2).
+    """
+    from visulize.pipeline.frame_ops import grid_split
+
+    tiles = grid_split(Path(frame_path), rows=rows, cols=cols)
+    return {"tiles": tiles}
+
+
+@mcp.tool()
+async def composite_frame(frame_path: str, operations: list[dict]) -> dict:
+    """Apply a chain of visual operations to a frame.
+
+    Each operation is applied in sequence -- the output of one feeds
+    into the next.  Use this to produce explanation figures:
+    crop a region, then add numbered callouts, then label it.
+
+    Supported operation types:
+    - crop: {"type": "crop", "x": int, "y": int, "w": int, "h": int}
+    - annotate: {"type": "annotate", "annotations": [{"type": "box", "x": ..., ...}]}
+    - numbered_callout: {"type": "numbered_callout", "points": [{"x": int, "y": int, "label": str}]}
+
+    Args:
+        frame_path: Absolute path to the source frame.
+        operations: List of operation dicts to apply in sequence.
+    """
+    from visulize.pipeline.frame_ops import composite as _composite
+
+    output = _composite(Path(frame_path), operations)
+    return {"output_path": str(output), "operations_applied": len(operations)}
+
+
+@mcp.tool()
 async def run_ocr(frame_path: str) -> dict:
     """Run OCR on a video frame to extract visible text.
 

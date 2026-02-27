@@ -1,6 +1,10 @@
 """Tests for MCP server tool handlers (unit-level, no actual MCP transport)."""
 
 from pathlib import Path
+
+import cv2
+import numpy as np
+
 from visulize.storage import Storage
 from visulize.work.models import Job, JobStatus, Task, TaskType, TaskStatus, Section
 from visulize.work.queue import WorkQueue
@@ -436,3 +440,43 @@ class TestServerHandlers:
         assert ops_data["operations"][0]["abstract"]["name"] == "add_primitive_shape"
         assert ops_data["operations"][0]["abstract"]["category"] == "scene_object_management"
         assert ops_data["sequences"][0]["abstract"]["workflow_pattern"] == "mesh_modeling"
+
+
+def _make_frame(tmp_path, w=200, h=100):
+    """Create a small test frame with a red square."""
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    img[10:20, 10:20] = (0, 0, 255)
+    path = tmp_path / "frame.png"
+    cv2.imwrite(str(path), img)
+    return path
+
+
+class TestFrameOpTools:
+    async def test_crop_frame(self, tmp_path):
+        from visulize.server import crop_frame
+
+        frame = _make_frame(tmp_path)
+        result = await crop_frame(str(frame), x=0, y=0, w=50, h=50)
+        assert "cropped_path" in result
+        assert Path(result["cropped_path"]).exists()
+        assert result["dimensions"] == [50, 50]
+
+    async def test_grid_split_frame(self, tmp_path):
+        from visulize.server import grid_split_frame
+
+        frame = _make_frame(tmp_path)
+        result = await grid_split_frame(str(frame), rows=2, cols=2)
+        assert len(result["tiles"]) == 4
+        for tile in result["tiles"]:
+            assert Path(tile["path"]).exists()
+
+    async def test_composite_frame(self, tmp_path):
+        from visulize.server import composite_frame
+
+        frame = _make_frame(tmp_path)
+        result = await composite_frame(str(frame), operations=[
+            {"type": "crop", "x": 0, "y": 0, "w": 100, "h": 50},
+        ])
+        assert "output_path" in result
+        assert Path(result["output_path"]).exists()
+        assert result["operations_applied"] == 1
