@@ -1002,6 +1002,90 @@ class TestNodeGraphSpawning:
         assert "node_graph_type" in desc
         assert "node_graph_software" in desc
 
+    def test_presplit_tiles_included_when_dense(self, tmp_path):
+        """When a flagged frame is dense, pre-split tiles should be in context."""
+        import cv2
+        import numpy as np
+
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create a dense frame file
+        job_dir = store.get_job_dir(job.id)
+        sec_dir = job_dir / "sections" / "005" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        img = np.ones((100, 200, 3), dtype=np.uint8) * 40
+        for y in range(10, 90, 6):
+            cv2.line(img, (10, y), (190, y), (200, 200, 200), 1)
+        for x in range(10, 190, 10):
+            cv2.line(img, (x, 10), (x, 90), (200, 200, 200), 1)
+        frame_path = sec_dir / "frame_000.png"
+        cv2.imwrite(str(frame_path), img)
+
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=5,
+            context={
+                "frame_paths": [str(frame_path)],
+                "transcript": "nodes",
+                "section_index": 5,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {
+                "frame_descriptions": [
+                    {"description": "Node editor", "contains_node_graph": True,
+                     "node_graph_type": "geometry_nodes", "node_graph_software": "Blender"},
+                ],
+            }
+        })
+        new = scheduler.evaluate(job.id, t)
+        ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng_tasks) == 1
+        flagged = ng_tasks[0].context["flagged_frames"][0]
+        assert "tiles" in flagged
+        assert len(flagged["tiles"]) == 4  # 2x2 grid
+
+    def test_no_presplit_for_simple_frame(self, tmp_path):
+        """When a flagged frame is NOT dense, no tiles in context."""
+        import cv2
+        import numpy as np
+
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        job_dir = store.get_job_dir(job.id)
+        sec_dir = job_dir / "sections" / "003" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        img = np.ones((100, 200, 3), dtype=np.uint8) * 128
+        frame_path = sec_dir / "frame_000.png"
+        cv2.imwrite(str(frame_path), img)
+
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=3,
+            context={
+                "frame_paths": [str(frame_path)],
+                "transcript": "nodes",
+                "section_index": 3,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {
+                "frame_descriptions": [
+                    {"description": "Simple graph", "contains_node_graph": True,
+                     "node_graph_type": "geometry_nodes", "node_graph_software": "Blender"},
+                ],
+            }
+        })
+        new = scheduler.evaluate(job.id, t)
+        ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng_tasks) == 1
+        flagged = ng_tasks[0].context["flagged_frames"][0]
+        assert "tiles" not in flagged or len(flagged.get("tiles", [])) == 0
+
 
 class TestClaimExpiry:
     def _setup(self, tmp_path):

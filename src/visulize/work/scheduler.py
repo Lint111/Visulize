@@ -259,6 +259,20 @@ class Scheduler:
         if not flagged_frames:
             return []
 
+        # Pre-split dense frames into 2x2 tiles for detailed inspection
+        for ff in flagged_frames:
+            frame_path = ff["frame_path"]
+            try:
+                from visulize.pipeline.density import should_presplit
+                from visulize.pipeline.frame_ops import grid_split
+                from pathlib import Path
+                if should_presplit(frame_path):
+                    out_dir = Path(frame_path).parent / "variants"
+                    tiles = grid_split(frame_path, rows=2, cols=2, output_dir=out_dir)
+                    ff["tiles"] = [t["path"] for t in tiles]
+            except Exception:
+                pass  # Pre-split is best-effort; don't block task creation
+
         # Idempotent: skip if already spawned for this section
         already_exists = any(
             t.type == TaskType.ANALYZE_NODE_GRAPH
