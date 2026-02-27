@@ -301,3 +301,60 @@ class Storage:
         except (json.JSONDecodeError, FileNotFoundError) as exc:
             logger.warning("Failed to read %s: %s", path, exc)
             return None
+
+    # --- Frame Variants ---
+
+    def _variant_manifest_path(self, job_id: str, section_index: int) -> Path:
+        job_dir = self.get_job_dir(job_id)
+        return job_dir / "sections" / f"{section_index:03d}" / "keyframes" / "variants" / "manifest.json"
+
+    def save_variant(
+        self,
+        job_id: str,
+        section_index: int,
+        source_frame: str,
+        variant_path: str,
+        metadata: dict,
+    ) -> None:
+        """Record a generated frame variant in the section's variant manifest."""
+        manifest_path = self._variant_manifest_path(job_id, section_index)
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+
+        manifest: dict = {}
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text())
+            except (json.JSONDecodeError, FileNotFoundError):
+                pass
+
+        entry = dict(metadata)
+        entry["variant"] = Path(variant_path).name
+
+        manifest.setdefault(source_frame, []).append(entry)
+        self._atomic_write(manifest_path, json.dumps(manifest, indent=2))
+
+    def load_variants(
+        self, job_id: str, section_index: int, source_frame: str
+    ) -> list[dict]:
+        """Load all variant entries for a source frame."""
+        manifest_path = self._variant_manifest_path(job_id, section_index)
+        if not manifest_path.exists():
+            return []
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError):
+            return []
+        return manifest.get(source_frame, [])
+
+    def get_best_variant(
+        self, job_id: str, section_index: int, source_frame: str, purpose: str
+    ) -> Path | None:
+        """Return the path to a variant matching the given purpose, or None."""
+        variants = self.load_variants(job_id, section_index, source_frame)
+        for v in variants:
+            if v.get("purpose") == purpose:
+                manifest_dir = self._variant_manifest_path(job_id, section_index).parent
+                candidate = manifest_dir / v["variant"]
+                if candidate.exists():
+                    return candidate
+        return None

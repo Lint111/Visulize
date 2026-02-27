@@ -140,3 +140,73 @@ class TestTopicIndexStorage:
         store = Storage(data_dir=tmp_path / "data")
         result = store.load_topic_index("nonexistent")
         assert result is None
+
+
+class TestVariantStorage:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        # Create a keyframes directory with a frame
+        job_dir = store.get_job_dir(job.id)
+        kf_dir = job_dir / "sections" / "005" / "keyframes"
+        kf_dir.mkdir(parents=True)
+        (kf_dir / "frame_001.png").write_bytes(b"fake png")
+        return store, job
+
+    def test_save_and_load_variant(self, tmp_path):
+        store, job = self._setup(tmp_path)
+        job_dir = store.get_job_dir(job.id)
+        variant_path = job_dir / "sections" / "005" / "keyframes" / "variants" / "frame_001_crop_0.png"
+        variant_path.parent.mkdir(parents=True)
+        variant_path.write_bytes(b"cropped")
+
+        store.save_variant(job.id, section_index=5, source_frame="frame_001.png",
+                           variant_path=str(variant_path),
+                           metadata={"operation": "crop", "params": {"x": 0}})
+
+        variants = store.load_variants(job.id, section_index=5, source_frame="frame_001.png")
+        assert len(variants) == 1
+        assert variants[0]["operation"] == "crop"
+        assert variants[0]["variant"] == "frame_001_crop_0.png"
+
+    def test_load_variants_empty(self, tmp_path):
+        store, job = self._setup(tmp_path)
+        variants = store.load_variants(job.id, section_index=5, source_frame="frame_001.png")
+        assert variants == []
+
+    def test_multiple_variants(self, tmp_path):
+        store, job = self._setup(tmp_path)
+        job_dir = store.get_job_dir(job.id)
+        v_dir = job_dir / "sections" / "005" / "keyframes" / "variants"
+        v_dir.mkdir(parents=True)
+
+        for i, op in enumerate(["crop", "callouts"]):
+            vp = v_dir / f"frame_001_{op}_{i}.png"
+            vp.write_bytes(b"data")
+            store.save_variant(job.id, 5, "frame_001.png", str(vp),
+                               {"operation": op})
+
+        variants = store.load_variants(job.id, 5, "frame_001.png")
+        assert len(variants) == 2
+
+    def test_get_best_variant(self, tmp_path):
+        store, job = self._setup(tmp_path)
+        job_dir = store.get_job_dir(job.id)
+        v_dir = job_dir / "sections" / "005" / "keyframes" / "variants"
+        v_dir.mkdir(parents=True)
+
+        for purpose in ["overview", "detail"]:
+            vp = v_dir / f"frame_001_{purpose}.png"
+            vp.write_bytes(b"data")
+            store.save_variant(job.id, 5, "frame_001.png", str(vp),
+                               {"operation": "crop", "purpose": purpose})
+
+        best = store.get_best_variant(job.id, 5, "frame_001.png", purpose="detail")
+        assert best is not None
+        assert "detail" in best.name
+
+    def test_get_best_variant_none(self, tmp_path):
+        store, job = self._setup(tmp_path)
+        best = store.get_best_variant(job.id, 5, "frame_001.png", purpose="nonexistent")
+        assert best is None
