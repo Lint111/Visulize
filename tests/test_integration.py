@@ -160,11 +160,10 @@ class TestEndToEnd:
 
 class TestStreamingPipeline:
     @patch("visulize.pipeline.runner.extract_keyframes")
-    @patch("visulize.pipeline.runner.detect_scenes_parallel")
     @patch("visulize.pipeline.runner.get_transcript")
     @patch("visulize.pipeline.runner.download_video")
     def test_streaming_spawns_refine_scenes_per_chunk(
-        self, mock_dl, mock_tr, mock_par_sc, mock_ex, tmp_path
+        self, mock_dl, mock_tr, mock_ex, tmp_path
     ):
         from visulize.pipeline.runner import run_streaming_pipeline
 
@@ -187,28 +186,16 @@ class TestStreamingPipeline:
                 {"start": 60, "end": 120, "text": "second chunk"},
             ],
         }
-        # Parallel scene detection returns scenes per chunk (absolute timestamps)
-        # Must invoke on_chunk_done callback so the streaming pipeline dispatches tasks
-        chunk_scenes = {
-            0: [(0.0, 30.0), (30.0, 60.0)],
-            1: [(60.0, 90.0), (90.0, 120.0)],
-        }
-        def _fake_detect(video_path, chunks, threshold=27.0, max_workers=4, downscale=4, on_chunk_done=None):
-            for idx, scenes in chunk_scenes.items():
-                if on_chunk_done is not None:
-                    on_chunk_done(idx, scenes)
-            return chunk_scenes
-        mock_par_sc.side_effect = _fake_detect
         mock_ex.return_value = [{"path": "/f.png", "timestamp": 30.0}]
 
-        # Run streaming pipeline
+        # Run streaming pipeline — no scene detection, heuristic chunks dispatched directly
         run_streaming_pipeline(job.id, store)
 
-        # 2 chunks x 2 scenes each = 4 rough sections = 4 REFINE_SCENES tasks
+        # 2 transcript segments at 60s chunk_target = 2 heuristic chunks = 2 REFINE_SCENES tasks
         tasks = store.load_tasks(job.id)
-        assert len(tasks) == 4
+        assert len(tasks) == 2
         assert all(t.type == TaskType.REFINE_SCENES for t in tasks)
-        assert {t.section_index for t in tasks} == {0, 1, 2, 3}
+        assert {t.section_index for t in tasks} == {0, 1}
 
         # Job should be READY
         loaded_job = store.load_job(job.id)
@@ -227,6 +214,6 @@ class TestStreamingPipeline:
             # Each REFINE_SCENES spawns 2 tasks (analyze + summarize)
             assert len(r["spawned_tasks"]) == 2
 
-        # Should now have 4 REFINE + 8 (4 analyze + 4 summarize) = 12 tasks
+        # Should now have 2 REFINE + 4 (2 analyze + 2 summarize) = 6 tasks
         all_tasks = store.load_tasks(job.id)
-        assert len(all_tasks) == 12
+        assert len(all_tasks) == 6

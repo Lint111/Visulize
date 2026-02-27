@@ -10,7 +10,7 @@ from visulize.work.models import JobStatus, Section, TaskType
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
 from visulize.pipeline.acquire import download_video, get_transcript, extract_video_id
-from visulize.pipeline.segment import detect_scenes, build_sections, detect_scenes_parallel
+from visulize.pipeline.segment import detect_scenes, build_sections
 from visulize.pipeline.extract import extract_keyframes
 from visulize.process_registry import set_current_job
 
@@ -362,21 +362,15 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
                     job_id, progress * 100, chunks_done[0], total_chunks,
                 )
 
-        # Step 3b: Parallel scene detection with streaming callback
-        threshold = job.options.get("scene_threshold", 27.0)
-        max_workers = job.options.get("scene_workers", 4)
-        downscale = job.options.get("scene_downscale", 4)
+        # Step 3b: Dispatch each chunk directly — scene detection is
+        # deferred to the REFINE_SCENES agent task which can do smarter
+        # analysis using frames + transcript context.
         logger.info(
-            "[%s] Running parallel scene detection on %d chunks (%d workers, %dx downscale)...",
-            job_id, len(time_chunks), max_workers, downscale,
+            "[%s] Dispatching %d heuristic chunks (%.0fs each) for agent refinement",
+            job_id, len(time_chunks), chunk_target,
         )
-        detect_scenes_parallel(
-            video_path, time_chunks,
-            threshold=threshold,
-            max_workers=max_workers,
-            downscale=downscale,
-            on_chunk_done=_on_chunk_done,
-        )
+        for chunk in time_chunks:
+            _on_chunk_done(chunk["index"], [])
 
         # Save manifest with all sections that were created
         # Sort by start time (chunks complete out of order) and reassign indices
