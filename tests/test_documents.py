@@ -556,9 +556,9 @@ class TestCompileKnowledgeDoc:
         context = _make_rich_context()
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
-        # Alt text should be descriptive, not opaque "S0:F0"
+        # Alt text should use section title, not opaque "S0:F0"
         assert "![S0:F0]" not in text
-        assert "Anime grass field" in text
+        assert "Introduction & Overview - frame 0" in text
 
     def test_duration(self, tmp_path):
         context = _make_rich_context()
@@ -624,7 +624,7 @@ class TestCompileKnowledgeDoc:
         }
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
-        assert "Shows node graph" in text
+        # Summary text is rendered; visual descriptions are omitted for conciseness
         assert "Section about nodes" in text
 
     def test_frame_references(self, tmp_path):
@@ -713,9 +713,9 @@ class TestCompileSkillDoc:
         context = _make_rich_context()
         path = compile_skill_doc(context, tmp_path / "output")
         text = path.read_text()
-        # Should use descriptions, not opaque S0:F0
+        # Should use section title, not opaque S0:F0
         assert "[S0:F0]" not in text
-        assert "Anime grass field" in text
+        assert "Introduction & Overview - frame 0" in text
 
     def test_empty_context(self, tmp_path):
         context = {}

@@ -27,6 +27,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
     },
     TaskType.ANALYZE_FRAMES: {
         "_description": "Analyze video frames and produce structured visual analysis.",
+        "_prompt": (
+            "Write concisely. frame_descriptions: 1 sentence each, max 20 words. "
+            "section_topic: 5-8 words, name the TECHNIQUE not the activity. "
+            "techniques_observed: short canonical names only (e.g., 'Voronoi Texture', not "
+            "'Using Voronoi Texture node to create organic patterns')."
+        ),
         "analysis": {
             "description": "1-2 sentence description of what the frames show",
             "section_topic": "Short title for this section (5-8 words)",
@@ -46,9 +52,15 @@ RESULT_SCHEMAS: dict[str, dict] = {
     },
     TaskType.SUMMARIZE_TRANSCRIPT: {
         "_description": "Summarize the transcript section concisely.",
+        "_prompt": (
+            "Be extremely concise. The 'text' field must be 2-3 SHORT sentences (max 50 words total). "
+            "key_points: 3-5 bullet points, each under 15 words. No filler phrases like "
+            "'The instructor explains that' or 'This section covers'. "
+            "Lead with the technique or concept, not the speaker's actions."
+        ),
         "summary": {
-            "text": "2-3 sentence summary of this section",
-            "key_points": ["Key point 1", "Key point 2"],
+            "text": "2-3 sentence summary of this section (max 50 words)",
+            "key_points": ["Key point 1 (under 15 words)", "Key point 2"],
             "timestamp_range": [0.0, 30.0],
         },
     },
@@ -58,7 +70,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Combine the visual analysis and transcript summary into a structured annotation. "
             "Extract CONCRETE key_techniques — specific tool operations, settings, or methods taught. "
             "Provide an analytical section_title (5-8 words) that captures WHAT is taught, not 'The speaker discusses...' "
-            "Do NOT just describe what happens — extract the actionable knowledge."
+            "Do NOT just describe what happens — extract the actionable knowledge. "
+            "key_techniques: use short canonical names (3-6 words each). No verbose descriptions."
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
@@ -73,12 +86,17 @@ RESULT_SCHEMAS: dict[str, dict] = {
     TaskType.COMPILE_SUMMARY: {
         "_description": "Synthesize all sections into a coherent overview.",
         "_prompt": (
-            "Synthesize ALL section annotations into a coherent multi-paragraph overview. "
-            "Structure: (1) what the video teaches and why, (2) the progression of topics, "
-            "(3) key techniques and tools used. Be analytical, not descriptive — "
-            "explain WHY techniques are used, not just THAT they are used."
+            "Synthesize ALL section annotations into a coherent overview. "
+            "WRITING RULES (strict): "
+            "- Total length: 150-250 words MAX. "
+            "- Use 2-3 SHORT paragraphs (3-4 sentences each). "
+            "- First paragraph: what the video teaches and why it matters. "
+            "- Second paragraph: the key techniques and progression. "
+            "- Optional third paragraph: notable workflow tips or production advice. "
+            "- No filler. No 'The instructor demonstrates'. Lead with the technique. "
+            "- Be analytical — explain WHY techniques are used, not just THAT they are used."
         ),
-        "compiled_summary": "Multi-paragraph overview of the entire video content...",
+        "compiled_summary": "2-3 short paragraphs, 150-250 words total",
     },
     TaskType.EXTRACT_SKILL: {
         "_description": "Extract actionable skills from the compiled summary.",
@@ -154,7 +172,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Produce BOTH a structured skill tree AND abstracted principles from the compiled summary. "
             "The 'skill' section should contain learnable capabilities with techniques. "
             "The 'abstract' section should contain tool-agnostic principles with evidence. "
-            "Do NOT just describe — extract concrete, actionable knowledge."
+            "Do NOT just describe — extract concrete, actionable knowledge. "
+            "WRITING RULES: "
+            "- Skill descriptions: 1 sentence, max 20 words. "
+            "- Technique bullets: short canonical form (e.g., 'Voronoi Texture (Scale 1, Detail 0.5)'). "
+            "- Principle descriptions: 1-2 sentences, tool-agnostic. "
+            "- No filler words or verbose explanations."
         ),
         "skill": {
             "skill_name": "Name of the primary skill taught",

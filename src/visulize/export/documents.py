@@ -376,6 +376,25 @@ def _extract_first_paragraph(text: str) -> str:
     return " ".join(para) if para else text.strip()
 
 
+def _truncate_sentences(text: str, max_sentences: int = 2) -> str:
+    """Truncate text to at most *max_sentences* sentences.
+
+    Splits on sentence-ending punctuation followed by whitespace and keeps
+    only the first *max_sentences* results.  Returns the original text if
+    it has fewer sentences than the limit.
+    """
+    if not text:
+        return text
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    if len(parts) <= max_sentences:
+        return text.strip()
+    truncated = " ".join(parts[:max_sentences])
+    # Ensure it ends with punctuation
+    if not truncated.endswith((".", "!", "?")):
+        truncated += "."
+    return truncated
+
+
 def _format_timestamp(seconds: float) -> str:
     """Format seconds as M:SS."""
     m, s = divmod(int(seconds), 60)
@@ -533,8 +552,32 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     # -- Overview --------------------------------------------------------
     lines.append("## Overview")
     lines.append("")
-    lines.append(_strip_markdown_headers(compiled_summary) if compiled_summary else "No summary available.")
-    lines.append("")
+    if compiled_summary:
+        # Ensure paragraphs are separated by blank lines for readability.
+        # Agent summaries sometimes arrive as a single block of text with
+        # no paragraph breaks — split on sentence boundaries if too long.
+        overview_text = _strip_markdown_headers(compiled_summary)
+        paragraphs = [p.strip() for p in overview_text.split("\n\n") if p.strip()]
+        if len(paragraphs) == 1 and len(paragraphs[0]) > 500:
+            # Single massive paragraph — split into ~3 sentence chunks
+            sentences = re.split(r"(?<=[.!?])\s+", paragraphs[0])
+            chunk: list[str] = []
+            for sent in sentences:
+                chunk.append(sent)
+                if len(chunk) >= 3:
+                    lines.append(" ".join(chunk))
+                    lines.append("")
+                    chunk = []
+            if chunk:
+                lines.append(" ".join(chunk))
+                lines.append("")
+        else:
+            for para in paragraphs:
+                lines.append(para)
+                lines.append("")
+    else:
+        lines.append("No summary available.")
+        lines.append("")
 
     # -- Key Topics (from consolidated topic index) --------------------------
     topic_index_data = context.get("topic_index", {})
@@ -650,53 +693,36 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             lines.append(heading)
             lines.append("")
 
-            # Section summary text — strip redundant step prefix
+            # Section summary — truncated to 2 sentences for scannability
             summary_text = _strip_step_prefix(_get_summary_text(section))
             if summary_text:
-                lines.append(summary_text)
+                lines.append(_truncate_sentences(summary_text, max_sentences=2))
                 lines.append("")
 
-            # Key points
+            # Key points — compact bullet list
             sec_summary = _unwrap_summary(section)
             key_points = sec_summary.get("key_points", [])
             if key_points:
-                lines.append("**Key points:**")
-                lines.append("")
                 for kp in key_points:
                     lines.append(f"- {kp}")
                 lines.append("")
 
-            # Visual analysis — frame descriptions
-            descs = _frame_descriptions(section)
-            if descs:
-                for fd in descs:
-                    desc = fd.get("description", "") if isinstance(fd, dict) else fd
-                    if desc:
-                        lines.append(f"**Visual:** {desc}")
-                        lines.append("")
-
             # Merged techniques (deduplicated from both sources)
             techniques = _merge_techniques(section, topic_index=topic_index)
             if techniques:
-                lines.append("**Techniques:**")
-                lines.append("")
-                for t in techniques:
-                    lines.append(f"- {t}")
+                lines.append(f"**Techniques:** {', '.join(techniques)}")
                 lines.append("")
 
-            # Frame references — relative paths, descriptive alt text
+            # Frame references — relative paths, section title as alt text
             key = f"S{idx}"
             frames = frame_map.get(key, [])
-            frame_desc_list = descs if descs else []
+            seen_frames: set[str] = set()
             for j, fpath in enumerate(frames):
                 rel = _relative_path(fpath, output_dir)
-                # Use frame description as alt text if available
-                alt = ""
-                if j < len(frame_desc_list):
-                    fd = frame_desc_list[j]
-                    alt = fd.get("description", "")[:80] if isinstance(fd, dict) else ""
-                if not alt:
-                    alt = f"{sec_title} - frame {j}"
+                if rel in seen_frames:
+                    continue  # skip duplicate frame references
+                seen_frames.add(rel)
+                alt = f"{sec_title} - frame {j}"
                 lines.append(f"![{alt}]({rel})")
             if frames:
                 lines.append("")
@@ -874,14 +900,13 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 descs = _frame_descriptions(section)
                 lines.append(f"**{label}:**")
                 lines.append("")
+                seen_frames: set[str] = set()
                 for j, fpath in enumerate(keyframe_paths):
                     rel = _relative_path(fpath, output_dir)
-                    alt = ""
-                    if j < len(descs):
-                        fd = descs[j]
-                        alt = fd.get("description", "")[:60] if isinstance(fd, dict) else ""
-                    if not alt:
-                        alt = f"{sec_title} - frame {j}"
+                    if rel in seen_frames:
+                        continue  # skip duplicate frame references
+                    seen_frames.add(rel)
+                    alt = f"{sec_title} - frame {j}"
                     lines.append(f"- [{alt}]({rel})")
                 lines.append("")
     else:
