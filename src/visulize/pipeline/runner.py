@@ -232,15 +232,17 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
     Designed for long videos (1h+) where full-file scene detection is too slow.
 
     Architecture:  2h video -> n x 15m time chunks -> parallel scene detection
-    per chunk -> m rough sections -> REFINE_SCENES per section -> refined segments.
+    per chunk -> as each chunk completes, immediately build sections, extract
+    keyframes, and spawn REFINE_SCENES tasks.
 
     1. Download video
     2. Transcribe
     3. Build ~15-minute axiomatic time chunks from transcript boundaries
-    4. Run scene detection on each chunk in parallel (ffmpeg split + threads)
-    5. Build rough sections from per-chunk scene boundaries
-    6. For each rough section: extract keyframes -> spawn REFINE_SCENES
+    4. Run scene detection on each chunk in parallel (downscaled to 480p)
+    5. As each chunk completes: build sections -> extract keyframes -> spawn tasks
     """
+    import threading
+
     job = storage.load_job(job_id)
     if job is None:
         logger.error("Job %s not found", job_id)
@@ -265,7 +267,7 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         if title:
             job_dir = storage.set_job_label(job_id, title)
 
-        # Phase 3: Hierarchical chunking
+        # Phase 3: Hierarchical chunking with streaming dispatch
         job.update_status(JobStatus.SEGMENTING, progress=0.4)
         storage.save_job(job)
 
@@ -279,102 +281,129 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
             job_id, len(time_chunks), chunk_target,
         )
 
-        # Step 3b: Parallel scene detection on each chunk
-        threshold = job.options.get("scene_threshold", 27.0)
-        max_workers = job.options.get("scene_workers", 4)
-        logger.info(
-            "[%s] Running parallel scene detection on %d chunks (%d workers)...",
-            job_id, len(time_chunks), max_workers,
-        )
-        chunk_scenes = detect_scenes_parallel(
-            video_path, time_chunks, threshold=threshold, max_workers=max_workers,
-        )
+        # Build a lookup from chunk index -> chunk dict
+        chunk_by_index = {c["index"]: c for c in time_chunks}
+        total_chunks = len(time_chunks)
+        max_frames = job.options.get("max_frames", 3)
 
-        # Step 3c: Build rough sections from per-chunk scenes
-        rough_sections: list[dict] = []
-        for chunk in time_chunks:
-            scenes = chunk_scenes.get(chunk["index"], [])
+        # Shared state for streaming dispatch (protected by lock)
+        lock = threading.Lock()
+        section_counter = [0]  # mutable counter for global section indexing
+        chunks_done = [0]
+        all_sections: list[dict] = []  # accumulated section data for manifest
+
+        def _on_chunk_done(chunk_idx: int, scenes: list[tuple[float, float]]) -> None:
+            """Called from scene detection thread as each chunk completes.
+
+            Immediately builds sections, extracts keyframes, and spawns
+            REFINE_SCENES tasks -- no waiting for other chunks.
+            """
+            chunk = chunk_by_index[chunk_idx]
+
+            # Build sections for this chunk
             if scenes:
                 chunk_transcript = {"segments": [
                     seg for seg in transcript.get("segments", [])
                     if seg["end"] > chunk["start"] and seg["start"] < chunk["end"]
                 ]}
                 chunk_sections = build_sections(scenes, chunk_transcript)
-                rough_sections.extend(chunk_sections)
             else:
-                # No scenes detected — keep entire chunk as one section
-                rough_sections.append(chunk)
+                chunk_sections = [chunk]
 
-        # Re-index globally
-        for i, s in enumerate(rough_sections):
-            s["index"] = i
-            s["dir_name"] = f"{i:03d}"
-            s["timestamp_range"] = [s["start"], s["end"]]
+            # Extract keyframes and spawn tasks for each section
+            for section in chunk_sections:
+                with lock:
+                    idx = section_counter[0]
+                    section_counter[0] += 1
 
+                section["index"] = idx
+                section["dir_name"] = f"{idx:03d}"
+                section["timestamp_range"] = [section["start"], section["end"]]
+
+                section_dir = job_dir / "sections" / section["dir_name"] / "keyframes"
+                logger.info(
+                    "[%s] Chunk %d done -> extracting frames for section %d",
+                    job_id, chunk_idx, idx,
+                )
+                frames = extract_keyframes(
+                    video_path, section, section_dir, max_frames=max_frames,
+                )
+                frame_paths = [f["path"] for f in frames]
+
+                queue.create_task(
+                    job_id, TaskType.REFINE_SCENES,
+                    section_index=idx,
+                    context={
+                        "chunk_index": chunk_idx,
+                        "frame_paths": frame_paths,
+                        "transcript": section["transcript"],
+                        "timestamp_range": section["timestamp_range"],
+                    },
+                )
+                with lock:
+                    all_sections.append({
+                        "index": idx,
+                        "start": section["start"],
+                        "end": section["end"],
+                        "transcript": section["transcript"],
+                        "keyframe_paths": frame_paths,
+                    })
+                logger.info("[%s] Spawned REFINE_SCENES for section %d (chunk %d)", job_id, idx, chunk_idx)
+
+            # Update progress: 0.4 -> 1.0 as chunks complete
+            with lock:
+                chunks_done[0] += 1
+                progress = 0.4 + 0.6 * (chunks_done[0] / total_chunks)
+                job.update_status(JobStatus.SEGMENTING, progress=progress)
+                storage.save_job(job)
+                logger.info(
+                    "[%s] Progress %.0f%% (%d/%d chunks)",
+                    job_id, progress * 100, chunks_done[0], total_chunks,
+                )
+
+        # Step 3b: Parallel scene detection with streaming callback
+        threshold = job.options.get("scene_threshold", 27.0)
+        max_workers = job.options.get("scene_workers", 4)
         logger.info(
-            "[%s] %d time chunks -> %d rough sections",
-            job_id, len(time_chunks), len(rough_sections),
+            "[%s] Running parallel scene detection on %d chunks (%d workers, 480p downscale)...",
+            job_id, len(time_chunks), max_workers,
+        )
+        detect_scenes_parallel(
+            video_path, time_chunks,
+            threshold=threshold,
+            max_workers=max_workers,
+            on_chunk_done=_on_chunk_done,
         )
 
-        # Save manifest
+        # Save manifest with all sections that were created
+        # Sort by index since chunks complete out of order
+        all_sections.sort(key=lambda s: s["index"])
+        total_sections = len(all_sections)
         section_models = [
             Section(
                 index=s["index"], start=s["start"], end=s["end"],
-                transcript=s["transcript"], keyframe_paths=[],
+                transcript=s["transcript"], keyframe_paths=s["keyframe_paths"],
             )
-            for s in rough_sections
+            for s in all_sections
         ]
+
         storage.save_manifest(
             job_id, section_models,
             {
                 "title": info.get("title", ""),
                 "url": job.source if job.source.startswith("http") else "",
                 "duration": info.get("duration"),
-                "total_sections": len(rough_sections),
+                "total_sections": total_sections,
                 "time_chunks": len(time_chunks),
                 "streaming": True,
             },
         )
 
-        # Phase 4: Extract keyframes and spawn REFINE_SCENES per section
-        job.update_status(JobStatus.EXTRACTING, progress=0.6)
-        storage.save_job(job)
-        max_frames = job.options.get("max_frames", 3)
-
-        for i, section in enumerate(rough_sections):
-            section_dir = job_dir / "sections" / section["dir_name"] / "keyframes"
-            logger.info(
-                "[%s] Extracting frames for section %d/%d",
-                job_id, i + 1, len(rough_sections),
-            )
-            frames = extract_keyframes(
-                video_path, section, section_dir, max_frames=max_frames,
-            )
-            frame_paths = [f["path"] for f in frames]
-
-            queue.create_task(
-                job_id, TaskType.REFINE_SCENES,
-                section_index=i,
-                context={
-                    "chunk_index": i,
-                    "frame_paths": frame_paths,
-                    "transcript": section["transcript"],
-                    "timestamp_range": section.get(
-                        "timestamp_range", [section["start"], section["end"]],
-                    ),
-                },
-            )
-            logger.info("[%s] Spawned REFINE_SCENES for section %d", job_id, i)
-
-            progress = 0.6 + 0.4 * ((i + 1) / len(rough_sections))
-            job.update_status(JobStatus.EXTRACTING, progress=progress)
-            storage.save_job(job)
-
         job.update_status(JobStatus.READY, progress=1.0)
         storage.save_job(job)
         logger.info(
-            "[%s] Streaming pipeline complete. %d sections, %d REFINE_SCENES tasks.",
-            job_id, len(rough_sections), len(rough_sections),
+            "[%s] Streaming pipeline complete. %d sections from %d chunks.",
+            job_id, total_sections, len(time_chunks),
         )
 
     except Exception as e:

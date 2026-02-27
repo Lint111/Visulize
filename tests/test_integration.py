@@ -188,10 +188,17 @@ class TestStreamingPipeline:
             ],
         }
         # Parallel scene detection returns scenes per chunk (absolute timestamps)
-        mock_par_sc.return_value = {
+        # Must invoke on_chunk_done callback so the streaming pipeline dispatches tasks
+        chunk_scenes = {
             0: [(0.0, 30.0), (30.0, 60.0)],
             1: [(60.0, 90.0), (90.0, 120.0)],
         }
+        def _fake_detect(video_path, chunks, threshold=27.0, max_workers=4, on_chunk_done=None):
+            for idx, scenes in chunk_scenes.items():
+                if on_chunk_done is not None:
+                    on_chunk_done(idx, scenes)
+            return chunk_scenes
+        mock_par_sc.side_effect = _fake_detect
         mock_ex.return_value = [{"path": "/f.png", "timestamp": 30.0}]
 
         # Run streaming pipeline
