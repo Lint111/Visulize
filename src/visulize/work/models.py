@@ -28,6 +28,7 @@ class TaskType(StrEnum):
     ABSTRACT_KNOWLEDGE = "abstract_knowledge"
     EXTRACT_KNOWLEDGE = "extract_knowledge"
     EXTRACT_OPERATIONS = "extract_operations"
+    ANALYZE_NODE_GRAPH = "analyze_node_graph"
     CONSOLIDATE_TOPICS = "consolidate_topics"
     COMPILE_DOCUMENTS = "compile_documents"
 

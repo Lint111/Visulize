@@ -9,6 +9,9 @@ from visulize.export.documents import (
     _render_annotated_frames,
     _strip_markdown_headers,
     _merge_techniques,
+    _fuzzy_dedup_techniques,
+    _is_nontechnical_section,
+    _normalize_node_graph,
     _strip_step_prefix,
     _extract_first_paragraph,
     _relative_path,
@@ -1038,3 +1041,254 @@ class TestRenderAnnotatedFrames:
         out_dir = tmp_path / "out"
         _render_annotated_frames(sections, out_dir)
         assert (out_dir / "annotated").is_dir()
+
+
+class TestContentHashDedup:
+    def test_identical_frames_deduplicated_in_knowledge(self, tmp_path):
+        """Byte-identical frames with different names should be deduplicated."""
+        # Create two identical frame files
+        job_dir = tmp_path / "job"
+        sec_dir = job_dir / "sections" / "017" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        content = b"identical frame data"
+        (sec_dir / "frame_000.png").write_bytes(content)
+        (sec_dir / "frame_001.png").write_bytes(content)
+        (sec_dir / "frame_002.png").write_bytes(b"different frame")
+
+        output_dir = job_dir / "output"
+        context = {
+            "video_meta": {"title": "Dedup Test"},
+            "summary": {},
+            "abstract": {},
+            "sections": [
+                {
+                    "section_index": 17,
+                    "keyframe_paths": [
+                        str(sec_dir / "frame_000.png"),
+                        str(sec_dir / "frame_001.png"),
+                        str(sec_dir / "frame_002.png"),
+                    ],
+                    "analysis": {"section_topic": "Geometry Nodes Setup"},
+                    "summary": {"summary": "Setting up the node graph"},
+                },
+            ],
+        }
+        path = compile_knowledge_doc(context, output_dir)
+        text = path.read_text()
+        # Should have exactly 2 frame references (not 3)
+        frame_lines = [l for l in text.splitlines() if l.startswith("![")]
+        assert len(frame_lines) == 2
+
+    def test_skill_evidence_limited_to_one_frame(self, tmp_path):
+        """skill.md Evidence should show at most 1 frame per section."""
+        job_dir = tmp_path / "job"
+        sec_dir = job_dir / "sections" / "000" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        (sec_dir / "f0.png").write_bytes(b"frame 0")
+        (sec_dir / "f1.png").write_bytes(b"frame 1")
+        (sec_dir / "f2.png").write_bytes(b"frame 2")
+
+        output_dir = job_dir / "output"
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {},
+            "abstract": {},
+            "skill": {"skill_name": "Test Skill"},
+            "sections": [
+                {
+                    "section_index": 0,
+                    "keyframe_paths": [
+                        str(sec_dir / "f0.png"),
+                        str(sec_dir / "f1.png"),
+                        str(sec_dir / "f2.png"),
+                    ],
+                    "analysis": {"section_topic": "Step 1"},
+                    "summary": {"summary": "Summary", "timestamp_range": [0, 10]},
+                    "annotations": {"section_title": "Step 1"},
+                },
+            ],
+        }
+        path = compile_skill_doc(context, output_dir)
+        text = path.read_text()
+        evidence_lines = [l for l in text.splitlines() if l.startswith("- [")]
+        assert len(evidence_lines) == 1
+
+
+class TestFuzzyDedupTechniques:
+    def test_prefix_dedup(self):
+        techniques = [
+            "Low-poly grass blade modeling",
+            "Low-poly grass blade modeling (16 triangles)",
+            "Pivot point placement at grass root",
+            "Pivot point placement at grass root base",
+        ]
+        result = _fuzzy_dedup_techniques(techniques)
+        assert len(result) == 2
+        # Should keep the longer variants
+        assert any("16 triangles" in t for t in result)
+        assert any("root base" in t for t in result)
+
+    def test_no_false_positives(self):
+        techniques = ["Color Ramp", "Color Attribute", "Mix Color"]
+        result = _fuzzy_dedup_techniques(techniques)
+        assert len(result) == 3
+
+    def test_empty_and_single(self):
+        assert _fuzzy_dedup_techniques([]) == []
+        assert _fuzzy_dedup_techniques(["One"]) == ["One"]
+
+    def test_preserves_order(self):
+        techniques = ["Zebra", "Alpha", "Alpha extended"]
+        result = _fuzzy_dedup_techniques(techniques)
+        assert result == ["Zebra", "Alpha extended"]
+
+    def test_techniques_rendered_as_bullets(self, tmp_path):
+        """knowledge.md should render techniques as bullets, not comma-separated."""
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Techniques should NOT appear as inline comma-separated
+        assert "**Techniques:** " not in text
+        # Should appear as bullet list items
+        assert "- Cel-shaded rendering" in text or "- Cel shading" in text
+
+
+class TestNontechnicalFilter:
+    def test_intro_section_filtered(self):
+        section = {
+            "annotations": {"section_title": "Introduction and Overview"},
+            "analysis": {"techniques_observed": []},
+        }
+        assert _is_nontechnical_section(section) is True
+
+    def test_outro_section_filtered(self):
+        section = {
+            "annotations": {"section_title": "Tutorial Outro and Creator Social Links"},
+            "analysis": {"techniques_observed": []},
+        }
+        assert _is_nontechnical_section(section) is True
+
+    def test_technical_section_not_filtered(self):
+        section = {
+            "annotations": {"section_title": "Vertex Color Mask Painting"},
+            "analysis": {"techniques_observed": ["Vertex Painting"]},
+        }
+        assert _is_nontechnical_section(section) is False
+
+    def test_intro_with_techniques_kept(self):
+        """An intro section that teaches real techniques should be kept."""
+        section = {
+            "annotations": {"section_title": "Introduction to Cel Shading"},
+            "analysis": {"techniques_observed": ["Shader to RGB", "Color Ramp"]},
+        }
+        assert _is_nontechnical_section(section) is False
+
+
+class TestNormalizeNodeGraph:
+    def test_expected_schema(self):
+        ng = {
+            "graph_title": "Grass Scattering",
+            "graph_type": "geometry_nodes",
+            "software": "Blender",
+            "mermaid": "```mermaid\ngraph LR\n  A --> B\n```",
+            "nodes": [{"id": "A", "label": "Node A", "type": "input"}],
+            "connections": [],
+            "data_flow_description": "Points scattered on faces.",
+        }
+        result = _normalize_node_graph(ng)
+        assert result["graph_title"] == "Grass Scattering"
+        assert result["mermaid"].startswith("```mermaid")
+
+    def test_wraps_bare_mermaid(self):
+        ng = {"mermaid_code": "graph LR\n  A --> B"}
+        result = _normalize_node_graph(ng)
+        assert result["mermaid"].startswith("```mermaid")
+        assert result["mermaid"].endswith("```")
+        assert "graph LR" in result["mermaid"]
+
+    def test_alternate_field_names(self):
+        ng = {"title": "My Graph", "diagram": "graph LR\n  X --> Y", "description": "Flow desc"}
+        result = _normalize_node_graph(ng)
+        assert result["graph_title"] == "My Graph"
+        assert result["data_flow_description"] == "Flow desc"
+        assert "```mermaid" in result["mermaid"]
+
+    def test_empty_dict(self):
+        result = _normalize_node_graph({})
+        assert result["graph_title"] == "Node Graph"
+        assert result["mermaid"] == ""
+
+    def test_non_dict(self):
+        assert _normalize_node_graph("string") == {}
+        assert _normalize_node_graph(None) == {}
+
+
+class TestMermaidRendering:
+    def test_knowledge_doc_renders_mermaid_inline(self, tmp_path):
+        """knowledge.md should render mermaid diagrams inline when node_graphs provided."""
+        context = _make_rich_context()
+        context["node_graphs"] = {
+            1: {
+                "graph_title": "Grass Scattering Setup",
+                "graph_type": "geometry_nodes",
+                "software": "Blender",
+                "mermaid": "```mermaid\ngraph LR\n  dist[Distribute Points] --> inst[Instance on Points]\n```",
+                "nodes": [
+                    {"id": "dist", "label": "Distribute Points", "type": "transform"},
+                    {"id": "inst", "label": "Instance on Points", "type": "transform"},
+                ],
+                "connections": [],
+                "data_flow_description": "Points distributed then instanced.",
+            }
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Node Graph Diagrams" in text
+        assert "```mermaid" in text
+        assert "Distribute Points" in text
+        assert "Grass Scattering Setup" in text
+
+    def test_knowledge_doc_no_mermaid_without_node_graphs(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Node Graph Diagrams" not in text
+        assert "```mermaid" not in text
+
+    def test_skill_doc_references_diagrams(self, tmp_path):
+        """skill.md Evidence should reference knowledge.md for node graph diagrams."""
+        context = _make_rich_context()
+        context["node_graphs"] = {
+            1: {
+                "graph_title": "Grass Scattering Setup",
+                "mermaid": "```mermaid\ngraph LR\n  A --> B\n```",
+            }
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "knowledge.md" in text
+        assert "Grass Scattering Setup" in text
+
+
+class TestSkillParameterPropagation:
+    def test_operations_params_injected(self, tmp_path):
+        """skill.md should show parameter values from operations bindings."""
+        context = _make_rich_context()
+        context["operations"] = {
+            "operations": [
+                {"id": "op_001", "name": "add_grid_mesh"},
+                {"id": "op_013", "name": "add_random_value"},
+            ],
+            "sequences": [
+                {
+                    "name": "Vertex Mask Setup",
+                    "skill_ref": "S1",
+                    "steps": ["op_001"],
+                    "bindings": {"op_001.subdivisions": 100},
+                },
+            ],
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "**Parameters:**" in text
+        assert "subdivisions=100" in text

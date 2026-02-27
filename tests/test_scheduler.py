@@ -880,6 +880,129 @@ class TestTopicIndexIntegration:
         assert any(t.type == TaskType.COMPILE_SUMMARY for t in new)
 
 
+class TestNodeGraphSpawning:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        return store, job, queue, scheduler
+
+    def test_node_graph_flagged_spawns_analyze(self, tmp_path):
+        """Completing ANALYZE_FRAMES with contains_node_graph=true spawns ANALYZE_NODE_GRAPH."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=5,
+            context={
+                "frame_paths": ["/f0.png", "/f1.png", "/f2.png"],
+                "transcript": "setting up geometry nodes",
+                "section_index": 5,
+                "timestamp_range": [100, 200],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {
+                "section_topic": "Geometry Nodes Setup",
+                "frame_descriptions": [
+                    {"description": "Viewport", "contains_node_graph": False},
+                    {"description": "Node editor", "contains_node_graph": True,
+                     "node_graph_type": "geometry_nodes", "node_graph_software": "Blender"},
+                    {"description": "Another viewport", "contains_node_graph": False},
+                ],
+                "techniques_observed": ["Distribute Points"],
+            }
+        })
+        new = scheduler.evaluate(job.id, t)
+        ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng_tasks) == 1
+        ctx = ng_tasks[0].context
+        assert len(ctx["flagged_frames"]) == 1
+        assert ctx["flagged_frames"][0]["frame_path"] == "/f1.png"
+        assert ctx["flagged_frames"][0]["node_graph_type"] == "geometry_nodes"
+        assert ctx["section_index"] == 5
+
+    def test_no_node_graph_no_spawn(self, tmp_path):
+        """Completing ANALYZE_FRAMES without node graphs spawns nothing extra."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=0,
+            context={
+                "frame_paths": ["/f0.png"],
+                "transcript": "regular section",
+                "section_index": 0,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {
+                "frame_descriptions": [
+                    {"description": "Just a viewport", "contains_node_graph": False},
+                ],
+                "techniques_observed": ["Color Ramp"],
+            }
+        })
+        new = scheduler.evaluate(job.id, t)
+        ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng_tasks) == 0
+
+    def test_idempotent_no_double_spawn(self, tmp_path):
+        """Re-evaluating should not spawn a second ANALYZE_NODE_GRAPH for same section."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=3,
+            context={
+                "frame_paths": ["/f0.png"],
+                "transcript": "nodes",
+                "section_index": 3,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "analysis": {
+                "frame_descriptions": [
+                    {"description": "Node editor", "contains_node_graph": True,
+                     "node_graph_type": "shader_editor", "node_graph_software": "Blender"},
+                ],
+            }
+        })
+        new1 = scheduler.evaluate(job.id, t)
+        assert len([t for t in new1 if t.type == TaskType.ANALYZE_NODE_GRAPH]) == 1
+
+        # Evaluate again — should not spawn another
+        new2 = scheduler.evaluate(job.id, t)
+        assert len([t for t in new2 if t.type == TaskType.ANALYZE_NODE_GRAPH]) == 0
+
+    def test_schema_exists(self):
+        """ANALYZE_NODE_GRAPH schema should exist with required fields."""
+        from visulize.work.schemas import get_schema
+        schema = get_schema("analyze_node_graph")
+        assert schema is not None
+        assert "_prompt" in schema
+        assert "mermaid" in schema
+        assert "nodes" in schema
+        assert "connections" in schema
+        assert "graph_title" in schema
+        assert "data_flow_description" in schema
+
+    def test_analyze_frames_schema_has_node_graph_fields(self):
+        """ANALYZE_FRAMES schema should include node graph detection fields."""
+        from visulize.work.schemas import get_schema
+        schema = get_schema("analyze_frames")
+        frame_descs = schema["analysis"]["frame_descriptions"]
+        assert len(frame_descs) > 0
+        desc = frame_descs[0]
+        assert "contains_node_graph" in desc
+        assert "node_graph_type" in desc
+        assert "node_graph_software" in desc
+
+
 class TestClaimExpiry:
     def _setup(self, tmp_path):
         store = Storage(data_dir=tmp_path / "data")

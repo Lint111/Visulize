@@ -162,6 +162,8 @@ class Scheduler:
             spawned.extend(self._spawn_from_refined(job_id, fresh))
         elif fresh.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT):
             spawned.extend(self._try_spawn_annotate(job_id, tasks, fresh.section_index))
+            if fresh.type == TaskType.ANALYZE_FRAMES:
+                spawned.extend(self._try_spawn_node_graph_analysis(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_compile(job_id, tasks))
         elif fresh.type == TaskType.CONSOLIDATE_TOPICS:
@@ -229,6 +231,55 @@ class Scheduler:
             )
             return [task]
         return []
+
+    def _try_spawn_node_graph_analysis(
+        self, job_id: str, tasks: list[Task], completed_task: Task
+    ) -> list[Task]:
+        """Spawn analyze_node_graph for frames flagged as containing node graphs."""
+        result = completed_task.result or {}
+        analysis = result.get("analysis", result)
+        if isinstance(analysis, dict) and "analysis" in analysis and isinstance(analysis["analysis"], dict):
+            analysis = analysis["analysis"]
+
+        frame_descriptions = analysis.get("frame_descriptions", []) if isinstance(analysis, dict) else []
+        frame_paths = completed_task.context.get("frame_paths", [])
+
+        flagged_frames = []
+        for i, desc in enumerate(frame_descriptions):
+            if isinstance(desc, dict) and desc.get("contains_node_graph"):
+                if i < len(frame_paths):
+                    flagged_frames.append({
+                        "frame_path": frame_paths[i],
+                        "frame_index": i,
+                        "node_graph_type": desc.get("node_graph_type"),
+                        "node_graph_software": desc.get("node_graph_software"),
+                        "description": desc.get("description", ""),
+                    })
+
+        if not flagged_frames:
+            return []
+
+        # Idempotent: skip if already spawned for this section
+        already_exists = any(
+            t.type == TaskType.ANALYZE_NODE_GRAPH
+            and t.section_index == completed_task.section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        task = self._queue.create_task(
+            job_id, TaskType.ANALYZE_NODE_GRAPH,
+            section_index=completed_task.section_index,
+            depends_on=[completed_task.id],
+            context={
+                "flagged_frames": flagged_frames,
+                "section_index": completed_task.section_index,
+                "transcript": completed_task.context.get("transcript", ""),
+                "section_topic": analysis.get("section_topic", "") if isinstance(analysis, dict) else "",
+            },
+        )
+        return [task]
 
     def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn consolidate_topics after ALL annotate_section tasks complete."""

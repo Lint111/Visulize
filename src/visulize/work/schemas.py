@@ -31,7 +31,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Write concisely. frame_descriptions: 1 sentence each, max 20 words. "
             "section_topic: 5-8 words, name the TECHNIQUE not the activity. "
             "techniques_observed: short canonical names only (e.g., 'Voronoi Texture', not "
-            "'Using Voronoi Texture node to create organic patterns')."
+            "'Using Voronoi Texture node to create organic patterns'). "
+            "NODE GRAPH DETECTION: For each frame, set contains_node_graph=true if "
+            "it shows a visual node graph (Blender Geometry Nodes, Shader Editor, "
+            "UE Blueprints, Houdini VOPs, Substance Designer, etc.). Set node_graph_type "
+            "and node_graph_software accordingly. If no node graph, set contains_node_graph=false "
+            "and leave type/software as null."
         ),
         "analysis": {
             "description": "1-2 sentence description of what the frames show",
@@ -45,10 +50,57 @@ RESULT_SCHEMAS: dict[str, dict] = {
                 }
             ],
             "frame_descriptions": [
-                {"description": "What this specific frame shows"}
+                {
+                    "description": "What this specific frame shows",
+                    "contains_node_graph": False,
+                    "node_graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|other|null",
+                    "node_graph_software": "Blender|Unreal|Houdini|Substance|null",
+                }
             ],
             "techniques_observed": ["Technique name 1", "Technique name 2"],
         },
+    },
+    TaskType.ANALYZE_NODE_GRAPH: {
+        "_description": "Analyze a node graph frame in detail and produce a mermaid diagram.",
+        "_prompt": (
+            "You are analyzing a high-resolution video frame showing a node graph. "
+            "Produce an accurate mermaid flowchart diagram. "
+            "STEPS: "
+            "1. Identify all visible nodes by their title/label. "
+            "2. Trace connections (noodles/wires) between node outputs and inputs. "
+            "3. Identify the data flow direction (typically left-to-right). "
+            "4. Note any grouped/framed nodes. "
+            "5. For each node, identify key parameter values if readable. "
+            "MERMAID RULES: "
+            "- Use 'graph LR' for left-to-right flow. "
+            "- Use descriptive node IDs (e.g., 'noise[Noise Texture]' not 'A[Node]'). "
+            "- Label edges with the socket/connection name when visible. "
+            "- Use subgraph blocks for node groups/frames. "
+            "- Be accurate to what is VISIBLE — do not invent nodes or connections. "
+            "- Include parameter values in node labels when readable "
+            "(e.g., 'noise[Noise Texture\\nScale: 5.0]')."
+        ),
+        "graph_title": "Descriptive title for the node graph",
+        "graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|other",
+        "software": "Software name",
+        "mermaid": "```mermaid\ngraph LR\n  A[Node A] -->|output| B[Node B]\n```",
+        "nodes": [
+            {
+                "id": "node_id",
+                "label": "Node Label",
+                "type": "input|output|transform|math|texture|group|other",
+                "parameters": {"param": "value"},
+            }
+        ],
+        "connections": [
+            {
+                "from_node": "node_id",
+                "from_socket": "output socket name",
+                "to_node": "node_id",
+                "to_socket": "input socket name",
+            }
+        ],
+        "data_flow_description": "1-2 sentence description of what this graph does",
     },
     TaskType.SUMMARIZE_TRANSCRIPT: {
         "_description": "Summarize the transcript section concisely.",

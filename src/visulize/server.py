@@ -313,6 +313,19 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
         if topic_idx is not None:
             ctx["topic_index"] = topic_idx.to_dict()
 
+        # Inject node graph diagrams from completed analyze_node_graph tasks
+        node_graph_tasks = [
+            t for t in tasks
+            if t.type == TaskType.ANALYZE_NODE_GRAPH
+            and t.status == TaskStatus.COMPLETED
+            and t.result
+        ]
+        if node_graph_tasks:
+            ctx["node_graphs"] = {
+                t.section_index: t.result
+                for t in node_graph_tasks
+            }
+
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
 

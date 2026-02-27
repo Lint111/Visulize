@@ -7,6 +7,7 @@ produce useful output.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -449,6 +450,65 @@ def _merge_techniques(section: dict, topic_index=None) -> list[str]:
     return merged
 
 
+_NONTECHNICAL_PATTERNS = re.compile(
+    r"\b(intro(?:duction)?|outro|social\s*links?|subscribe|creator|end\s*card"
+    r"|closing|wrap(?:ping)?\s*up|teaser|preview|channel)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_nontechnical_section(section: dict) -> bool:
+    """Return True if a section has no technical content (intro/outro/social)."""
+    title = _section_title(section)
+    if _NONTECHNICAL_PATTERNS.search(title):
+        # Also check if there are any real techniques — if so, keep it
+        techniques = _merge_techniques(section)
+        # Filter out generic non-technical "techniques"
+        real_techniques = [
+            t for t in techniques
+            if not _NONTECHNICAL_PATTERNS.search(t)
+        ]
+        return len(real_techniques) == 0
+    return False
+
+
+def _fuzzy_dedup_techniques(techniques: list[str]) -> list[str]:
+    """Remove near-duplicate techniques using normalized prefix matching.
+
+    Two techniques are considered duplicates if the shorter one is a prefix
+    of the longer one after normalization (lowercase, strip punctuation,
+    collapse whitespace).  The longer (more specific) variant is kept.
+    """
+    if len(techniques) <= 1:
+        return techniques
+
+    def _normalize(t: str) -> str:
+        return re.sub(r"[^a-z0-9 ]", "", t.lower()).strip()
+
+    # Sort longest first so we keep the most specific variant
+    indexed = [(i, t, _normalize(t)) for i, t in enumerate(techniques)]
+    indexed.sort(key=lambda x: -len(x[2]))
+
+    kept: list[tuple[int, str]] = []
+    kept_norms: list[str] = []
+
+    for orig_idx, text, norm in indexed:
+        is_dup = False
+        for existing_norm in kept_norms:
+            # Check if one is a prefix of the other
+            shorter, longer = (norm, existing_norm) if len(norm) <= len(existing_norm) else (existing_norm, norm)
+            if longer.startswith(shorter):
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append((orig_idx, text))
+            kept_norms.append(norm)
+
+    # Restore original order
+    kept.sort(key=lambda x: x[0])
+    return [t for _, t in kept]
+
+
 def _frame_descriptions(section: dict) -> list[dict]:
     """Get frame_descriptions list from analysis, handling nesting."""
     analysis = _unwrap_analysis(section)
@@ -480,6 +540,24 @@ def _resolve_frame_path(frame_path: str, job_dir: Path) -> str:
         rel_part = frame_path[idx + 1:]  # "sections/000/keyframes/..."
         return str(job_dir / rel_part)
     return frame_path
+
+
+def _file_content_hash(frame_path: str, output_dir: Path) -> str:
+    """Compute a content hash for a frame file for deduplication.
+
+    Returns the MD5 hex digest of the file contents, or falls back to the
+    resolved path string if the file doesn't exist.
+    """
+    p = Path(frame_path)
+    if not p.is_absolute():
+        p = output_dir.parent / frame_path
+    if not p.exists():
+        # Re-root via _resolve_frame_path for renamed job dirs
+        resolved = _resolve_frame_path(frame_path, output_dir.parent)
+        p = Path(resolved)
+    if p.exists():
+        return hashlib.md5(p.read_bytes()).hexdigest()
+    return frame_path  # fallback: use path as key
 
 
 def _relative_path(frame_path: str, output_dir: Path) -> str:
@@ -684,6 +762,9 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         lines.append("## Detailed Sections")
         lines.append("")
         for section in sections:
+            # Skip non-technical sections (intro, outro, social links)
+            if _is_nontechnical_section(section):
+                continue
             idx = section.get("section_index", 0)
             sec_title = _section_title(section)
             ts_label = _timestamp_label(section)
@@ -707,24 +788,95 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"- {kp}")
                 lines.append("")
 
-            # Merged techniques (deduplicated from both sources)
-            techniques = _merge_techniques(section, topic_index=topic_index)
+            # Merged techniques (exact + fuzzy dedup)
+            techniques = _fuzzy_dedup_techniques(
+                _merge_techniques(section, topic_index=topic_index)
+            )
             if techniques:
-                lines.append(f"**Techniques:** {', '.join(techniques)}")
+                lines.append("**Techniques:**")
+                lines.append("")
+                for t in techniques:
+                    lines.append(f"- {t}")
                 lines.append("")
 
-            # Frame references — relative paths, section title as alt text
+            # Frame references — relative paths, content-hash dedup
             key = f"S{idx}"
             frames = frame_map.get(key, [])
-            seen_frames: set[str] = set()
+            seen_hashes: set[str] = set()
+            frame_count = 0
             for j, fpath in enumerate(frames):
                 rel = _relative_path(fpath, output_dir)
-                if rel in seen_frames:
-                    continue  # skip duplicate frame references
-                seen_frames.add(rel)
-                alt = f"{sec_title} - frame {j}"
+                content_hash = _file_content_hash(fpath, output_dir)
+                if content_hash in seen_hashes:
+                    continue  # skip byte-identical frames
+                seen_hashes.add(content_hash)
+                alt = f"{sec_title} - frame {frame_count}"
                 lines.append(f"![{alt}]({rel})")
+                frame_count += 1
             if frames:
+                lines.append("")
+
+            # Inline mermaid diagram if available for this section
+            node_graphs = context.get("node_graphs", {})
+            ng_data = node_graphs.get(idx)
+            if ng_data:
+                ng = _normalize_node_graph(ng_data)
+                graph_title = ng["graph_title"]
+                mermaid_code = ng["mermaid"]
+                flow_desc = ng["data_flow_description"]
+                if mermaid_code:
+                    lines.append(f"**Node Graph: {graph_title}**")
+                    lines.append("")
+                    if flow_desc:
+                        lines.append(f"*{flow_desc}*")
+                        lines.append("")
+                    lines.append(mermaid_code)
+                    lines.append("")
+
+    # -- Collected Node Graph Diagrams -----------------------------------
+    node_graphs = context.get("node_graphs", {})
+    if node_graphs:
+        lines.append("## Node Graph Diagrams")
+        lines.append("")
+        for si in sorted(node_graphs.keys()):
+            ng = _normalize_node_graph(node_graphs[si])
+            title = ng["graph_title"]
+            mermaid_code = ng["mermaid"]
+            flow_desc = ng["data_flow_description"]
+            graph_type = ng["graph_type"]
+            software = ng["software"]
+
+            sec_title = idx_to_title.get(si, f"Section {si}")
+            lines.append(f"### {title}")
+            lines.append("")
+            meta_parts = []
+            if software:
+                meta_parts.append(f"**Software:** {software}")
+            if graph_type:
+                meta_parts.append(f"**Type:** {graph_type}")
+            meta_parts.append(f"**Section:** {sec_title}")
+            lines.append(" | ".join(meta_parts))
+            lines.append("")
+            if flow_desc:
+                lines.append(flow_desc)
+                lines.append("")
+            if mermaid_code:
+                lines.append(mermaid_code)
+                lines.append("")
+
+            nodes = ng.get("nodes", [])
+            if nodes:
+                lines.append("**Nodes:**")
+                lines.append("")
+                for node in nodes:
+                    label = node.get("label", node.get("id", "?"))
+                    ntype = node.get("type", "")
+                    params = node.get("parameters", {})
+                    param_str = ", ".join(f"{k}={v}" for k, v in params.items()) if params else ""
+                    entry = f"- **{label}** ({ntype})"
+                    if param_str:
+                        entry += f" -- {param_str}"
+                    lines.append(entry)
                 lines.append("")
 
     output_path = output_dir / "knowledge.md"
@@ -735,6 +887,64 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 # skill.md — actionable skill guide
 # ---------------------------------------------------------------------------
+
+
+def _normalize_node_graph(ng: dict) -> dict:
+    """Normalize analyze_node_graph result into expected shape.
+
+    Handles field name variations and wraps bare mermaid in fences.
+    """
+    if not isinstance(ng, dict):
+        return {}
+
+    mermaid = ng.get("mermaid", ng.get("mermaid_code", ng.get("diagram", "")))
+    if mermaid and not mermaid.strip().startswith("```"):
+        mermaid = f"```mermaid\n{mermaid}\n```"
+
+    return {
+        "graph_title": ng.get("graph_title", ng.get("title", "Node Graph")),
+        "graph_type": ng.get("graph_type", ng.get("type", "")),
+        "software": ng.get("software", ""),
+        "mermaid": mermaid,
+        "nodes": ng.get("nodes", []),
+        "connections": ng.get("connections", []),
+        "data_flow_description": ng.get("data_flow_description", ng.get("description", "")),
+    }
+
+
+def _extract_skill_parameters(context: dict) -> dict[str, list[str]]:
+    """Extract concrete parameter values from operations sequences per skill_ref.
+
+    Returns a dict mapping skill_ref (e.g. "s1") to a list of
+    "param_name: value" strings.
+    """
+    ops_data = context.get("operations", {})
+    if not isinstance(ops_data, dict):
+        return {}
+
+    operations = {op["id"]: op for op in ops_data.get("operations", []) if isinstance(op, dict)}
+    sequences = ops_data.get("sequences", [])
+    if not sequences:
+        return {}
+
+    result: dict[str, list[str]] = {}
+    for seq in sequences:
+        skill_ref = seq.get("skill_ref", "")
+        if not skill_ref:
+            continue
+        bindings = seq.get("bindings", {})
+        params: list[str] = []
+        for binding_key, value in bindings.items():
+            # binding_key format: "op_001.param_name"
+            parts = binding_key.split(".", 1)
+            if len(parts) == 2:
+                op_id, param_name = parts
+                op = operations.get(op_id, {})
+                op_name = op.get("name", op_id)
+                params.append(f"{param_name}={value} ({op_name})")
+        if params:
+            result[skill_ref] = params
+    return result
 
 
 def compile_skill_doc(context: dict, output_dir: Path) -> Path:
@@ -764,6 +974,7 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     slug = _slugify(skill_name)
 
     idx_to_title = _build_index_to_title(sections)
+    skill_params = _extract_skill_parameters(context)
 
     lines: list[str] = []
 
@@ -841,6 +1052,14 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 for t in techniques:
                     lines.append(f"- {t}")
                 lines.append("")
+            # Inject concrete parameter values from operations bindings
+            params = skill_params.get(sid, [])
+            if params:
+                lines.append("**Parameters:**")
+                lines.append("")
+                for p in params:
+                    lines.append(f"- `{p}`")
+                lines.append("")
             if sec_refs:
                 ref_strs = [idx_to_title.get(r, f"Section {r}") for r in sec_refs]
                 lines.append(f"*See: {', '.join(ref_strs)}*")
@@ -900,14 +1119,25 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 descs = _frame_descriptions(section)
                 lines.append(f"**{label}:**")
                 lines.append("")
-                seen_frames: set[str] = set()
+                seen_hashes: set[str] = set()
+                frame_count = 0
                 for j, fpath in enumerate(keyframe_paths):
                     rel = _relative_path(fpath, output_dir)
-                    if rel in seen_frames:
-                        continue  # skip duplicate frame references
-                    seen_frames.add(rel)
-                    alt = f"{sec_title} - frame {j}"
+                    content_hash = _file_content_hash(fpath, output_dir)
+                    if content_hash in seen_hashes:
+                        continue  # skip byte-identical frames
+                    seen_hashes.add(content_hash)
+                    # Limit to 1 representative frame per section
+                    if frame_count >= 1:
+                        continue
+                    alt = f"{sec_title} - frame {frame_count}"
                     lines.append(f"- [{alt}]({rel})")
+                    frame_count += 1
+                # Reference node graph diagram if available
+                node_graphs = context.get("node_graphs", {})
+                if idx in node_graphs:
+                    ng_title = _normalize_node_graph(node_graphs[idx])["graph_title"]
+                    lines.append(f"  - *See `knowledge.md` for {ng_title} diagram*")
                 lines.append("")
     else:
         lines.append("No evidence frames available.")
