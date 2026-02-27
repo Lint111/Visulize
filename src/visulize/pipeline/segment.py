@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 logger = logging.getLogger("visulize.segment")
@@ -84,3 +87,59 @@ def build_sections(scenes, transcript, min_section_sec=15.0):
         s["dir_name"] = f"{i:03d}"
         s["timestamp_range"] = [s["start"], s["end"]]
     return merged
+
+
+def detect_scenes_parallel(
+    video_path: Path,
+    chunks: list[dict],
+    threshold: float = 27.0,
+    max_workers: int = 4,
+) -> dict[int, list[tuple[float, float]]]:
+    """Run scene detection on multiple time ranges in parallel.
+
+    Splits *video_path* into temporary chunk files using ``ffmpeg -c copy``
+    (stream-copy, very fast), then runs :func:`detect_scenes` on each chunk
+    concurrently via :class:`~concurrent.futures.ThreadPoolExecutor`.
+
+    Returns a dict mapping chunk index to scene boundaries expressed as
+    **absolute** timestamps in the original video.
+    """
+    results: dict[int, list[tuple[float, float]]] = {}
+
+    with tempfile.TemporaryDirectory(prefix="visulize_chunks_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        chunk_files: list[tuple[int, Path, float]] = []
+
+        # Step 1: Split video into chunk files (stream copy = very fast)
+        for chunk in chunks:
+            idx = chunk["index"]
+            start = chunk["start"]
+            end = chunk["end"]
+            chunk_path = tmp_path / f"chunk_{idx:03d}.mp4"
+
+            cmd = [
+                "ffmpeg", "-y",
+                "-ss", str(start), "-to", str(end),
+                "-i", str(video_path),
+                "-c", "copy", "-loglevel", "error",
+                str(chunk_path),
+            ]
+            logger.info("Splitting chunk %d (%.1f-%.1fs)", idx, start, end)
+            subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+            chunk_files.append((idx, chunk_path, start))
+
+        # Step 2: Detect scenes on each chunk in parallel
+        def _detect_chunk(args: tuple[int, Path, float]) -> tuple[int, list[tuple[float, float]]]:
+            idx, path, offset = args
+            scenes = detect_scenes(path, threshold=threshold)
+            # Map scene boundaries back to absolute timestamps
+            return idx, [(s + offset, e + offset) for s, e in scenes]
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {pool.submit(_detect_chunk, cf): cf[0] for cf in chunk_files}
+            for future in as_completed(futures):
+                idx, scenes = future.result()
+                results[idx] = scenes
+                logger.info("Chunk %d: detected %d scenes", idx, len(scenes))
+
+    return results

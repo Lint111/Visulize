@@ -9,8 +9,8 @@ from visulize.storage import Storage
 from visulize.work.models import JobStatus, Section, TaskType
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
-from visulize.pipeline.acquire import download_video, download_lowres, get_transcript
-from visulize.pipeline.segment import detect_scenes, build_sections
+from visulize.pipeline.acquire import download_video, get_transcript, extract_video_id
+from visulize.pipeline.segment import detect_scenes, build_sections, detect_scenes_parallel
 from visulize.pipeline.extract import extract_keyframes
 
 logger = logging.getLogger("visulize.runner")
@@ -33,29 +33,20 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
     try:
         job_dir = storage.get_job_dir(job_id)
 
-        # Phase 1: Download
+        # Phase 1-2: Download + Transcribe (reuses shared ref_assets)
         job.update_status(JobStatus.DOWNLOADING, progress=0.0)
         storage.save_job(job)
-        logger.info("[%s] Downloading: %s", job_id, job.source)
-        info = download_video(job.source, job_dir)
+        logger.info("[%s] Acquiring assets: %s", job_id, job.source)
+        whisper_model = job.options.get("whisper_model", "base")
+        video_path, info, transcript = _acquire_shared_assets(
+            job.source, job_dir, storage, whisper_model=whisper_model,
+        )
+        storage.save_transcript(job_id, transcript)
 
         # Label the job directory with the video title
         title = info.get("title", "")
         if title:
             job_dir = storage.set_job_label(job_id, title)
-
-        # Find video file
-        video_path = _find_video(job_dir, job.source)
-        if video_path is None:
-            raise FileNotFoundError(f"No video found in {job_dir} or at {job.source}")
-
-        # Phase 2: Transcribe
-        job.update_status(JobStatus.TRANSCRIBING, progress=0.2)
-        storage.save_job(job)
-        logger.info("[%s] Transcribing...", job_id)
-        whisper_model = job.options.get("whisper_model", "base")
-        transcript = get_transcript(job_dir, video_path, whisper_model)
-        storage.save_transcript(job_id, transcript)
 
         # Phase 3: Segment
         job.update_status(JobStatus.SEGMENTING, progress=0.5)
@@ -140,13 +131,115 @@ def _find_video(job_dir: Path, source: str, suffix: str = "") -> Path | None:
     return None
 
 
-def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
-    """Streaming pipeline -- spawns REFINE_SCENES tasks progressively per chunk.
+def _acquire_shared_assets(
+    source: str, job_dir: Path, storage: Storage, whisper_model: str = "base",
+) -> tuple[Path, dict, dict]:
+    """Download video and transcribe, reusing shared ref_assets when available.
 
-    1. Download low-res -> scene detect -> rough chunks
-    2. Download full-res
-    3. Transcribe
-    4. For each chunk: extract keyframes -> spawn REFINE_SCENES
+    Returns ``(video_path, info_dict, transcript_dict)``.
+    If the video was already downloaded for a previous job, the existing files
+    are reused from ``data/ref_assets/<video_id>/``.
+    """
+    video_id = extract_video_id(source)
+
+    if video_id is not None:
+        ref_dir = storage.get_ref_dir(video_id)
+
+        # Check for existing video
+        if storage.has_ref_video(video_id):
+            logger.info("Reusing shared video for %s", video_id)
+            video_path = storage.get_ref_video_path(video_id)
+            info = storage.get_ref_info(video_id) or {"title": "", "id": video_id}
+        else:
+            logger.info("Downloading to shared ref_assets/%s", video_id)
+            info = download_video(source, ref_dir)
+            video_path = _find_video(ref_dir, source)
+
+        if video_path is None:
+            raise FileNotFoundError(f"No video found in {ref_dir}")
+
+        # Check for existing transcript
+        transcript = storage.load_ref_transcript(video_id)
+        if transcript is not None:
+            logger.info("Reusing shared transcript for %s", video_id)
+        else:
+            logger.info("Transcribing (shared) for %s", video_id)
+            transcript = get_transcript(ref_dir, video_path, whisper_model)
+            storage.save_ref_transcript(video_id, transcript)
+
+        return video_path, info, transcript
+
+    # Local file — no sharing, download to job dir
+    info = download_video(source, job_dir)
+    video_path = _find_video(job_dir, source)
+    if video_path is None:
+        raise FileNotFoundError(f"No video found in {job_dir} or at {source}")
+    transcript = get_transcript(job_dir, video_path, whisper_model)
+    return video_path, info, transcript
+
+
+def _build_time_chunks(transcript: dict, chunk_target: float = 600.0) -> list[dict]:
+    """Build rough time-based chunks from transcript segments.
+
+    Uses transcript segment boundaries to create chunks of approximately
+    *chunk_target* seconds (default 10 minutes).  No scene detection needed.
+    """
+    segments = transcript.get("segments", [])
+    if not segments:
+        return []
+
+    total_start = segments[0]["start"]
+    total_end = segments[-1]["end"]
+
+    chunks: list[dict] = []
+    chunk_start = total_start
+    chunk_text_parts: list[str] = []
+
+    for seg in segments:
+        chunk_text_parts.append(seg["text"].strip())
+        if seg["end"] - chunk_start >= chunk_target:
+            chunks.append({
+                "index": len(chunks),
+                "start": chunk_start,
+                "end": seg["end"],
+                "duration": seg["end"] - chunk_start,
+                "transcript": " ".join(chunk_text_parts),
+            })
+            chunk_start = seg["end"]
+            chunk_text_parts = []
+
+    # Remaining tail
+    if chunk_text_parts:
+        chunks.append({
+            "index": len(chunks),
+            "start": chunk_start,
+            "end": total_end,
+            "duration": total_end - chunk_start,
+            "transcript": " ".join(chunk_text_parts),
+        })
+
+    for i, s in enumerate(chunks):
+        s["index"] = i
+        s["dir_name"] = f"{i:03d}"
+        s["timestamp_range"] = [s["start"], s["end"]]
+
+    return chunks
+
+
+def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
+    """Streaming pipeline -- hierarchical chunking with parallel scene detection.
+
+    Designed for long videos (1h+) where full-file scene detection is too slow.
+
+    Architecture:  2h video -> n x 15m time chunks -> parallel scene detection
+    per chunk -> m rough sections -> REFINE_SCENES per section -> refined segments.
+
+    1. Download video
+    2. Transcribe
+    3. Build ~15-minute axiomatic time chunks from transcript boundaries
+    4. Run scene detection on each chunk in parallel (ffmpeg split + threads)
+    5. Build rough sections from per-chunk scene boundaries
+    6. For each rough section: extract keyframes -> spawn REFINE_SCENES
     """
     job = storage.load_job(job_id)
     if job is None:
@@ -158,51 +251,72 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
     try:
         job_dir = storage.get_job_dir(job_id)
 
-        # Phase 0: Low-res pre-scan
+        # Phase 1-2: Download + Transcribe (reuses shared ref_assets)
         job.update_status(JobStatus.DOWNLOADING, progress=0.0)
         storage.save_job(job)
-        logger.info("[%s] Downloading low-res for pre-scan: %s", job_id, job.source)
-        lowres_info = download_lowres(job.source, job_dir)
+        logger.info("[%s] Acquiring assets: %s", job_id, job.source)
+        whisper_model = job.options.get("whisper_model", "base")
+        video_path, info, transcript = _acquire_shared_assets(
+            job.source, job_dir, storage, whisper_model=whisper_model,
+        )
+        storage.save_transcript(job_id, transcript)
 
-        lowres_path = _find_video(job_dir, job.source, suffix="_lowres")
-        if lowres_path is None:
-            lowres_path = _find_video(job_dir, job.source)
-        if lowres_path is None:
-            raise FileNotFoundError(f"No video found in {job_dir}")
-
-        logger.info("[%s] Scene detection on low-res...", job_id)
-        threshold = job.options.get("scene_threshold", 27.0)
-        scenes = detect_scenes(lowres_path, threshold=threshold)
-        logger.info("[%s] Found %d rough chunks", job_id, len(scenes))
-
-        # Phase 1: Download full-res
-        job.update_status(JobStatus.DOWNLOADING, progress=0.1)
-        storage.save_job(job)
-        logger.info("[%s] Downloading full-res: %s", job_id, job.source)
-        info = download_video(job.source, job_dir)
-
-        # Label the job directory with the video title
-        title = info.get("title", lowres_info.get("title", ""))
+        title = info.get("title", "")
         if title:
             job_dir = storage.set_job_label(job_id, title)
 
-        video_path = _find_video(job_dir, job.source)
-        if video_path is None:
-            raise FileNotFoundError(f"No full-res video found in {job_dir}")
-
-        # Phase 2: Transcribe
-        job.update_status(JobStatus.TRANSCRIBING, progress=0.2)
+        # Phase 3: Hierarchical chunking
+        job.update_status(JobStatus.SEGMENTING, progress=0.4)
         storage.save_job(job)
-        whisper_model = job.options.get("whisper_model", "base")
-        transcript = get_transcript(job_dir, video_path, whisper_model)
-        storage.save_transcript(job_id, transcript)
 
-        # Build rough section list from scenes
-        rough_sections = build_sections(scenes, transcript)
-        if not rough_sections:
-            rough_sections = build_sections([], transcript)
+        # Step 3a: Build ~15-minute axiomatic chunks from transcript
+        chunk_target = job.options.get("chunk_seconds", 900.0)
+        time_chunks = _build_time_chunks(transcript, chunk_target=chunk_target)
+        if not time_chunks:
+            time_chunks = build_sections([], transcript)
+        logger.info(
+            "[%s] Created %d time-based chunks (%.0fs target)",
+            job_id, len(time_chunks), chunk_target,
+        )
 
-        # Save manifest with rough sections
+        # Step 3b: Parallel scene detection on each chunk
+        threshold = job.options.get("scene_threshold", 27.0)
+        max_workers = job.options.get("scene_workers", 4)
+        logger.info(
+            "[%s] Running parallel scene detection on %d chunks (%d workers)...",
+            job_id, len(time_chunks), max_workers,
+        )
+        chunk_scenes = detect_scenes_parallel(
+            video_path, time_chunks, threshold=threshold, max_workers=max_workers,
+        )
+
+        # Step 3c: Build rough sections from per-chunk scenes
+        rough_sections: list[dict] = []
+        for chunk in time_chunks:
+            scenes = chunk_scenes.get(chunk["index"], [])
+            if scenes:
+                chunk_transcript = {"segments": [
+                    seg for seg in transcript.get("segments", [])
+                    if seg["end"] > chunk["start"] and seg["start"] < chunk["end"]
+                ]}
+                chunk_sections = build_sections(scenes, chunk_transcript)
+                rough_sections.extend(chunk_sections)
+            else:
+                # No scenes detected — keep entire chunk as one section
+                rough_sections.append(chunk)
+
+        # Re-index globally
+        for i, s in enumerate(rough_sections):
+            s["index"] = i
+            s["dir_name"] = f"{i:03d}"
+            s["timestamp_range"] = [s["start"], s["end"]]
+
+        logger.info(
+            "[%s] %d time chunks -> %d rough sections",
+            job_id, len(time_chunks), len(rough_sections),
+        )
+
+        # Save manifest
         section_models = [
             Section(
                 index=s["index"], start=s["start"], end=s["end"],
@@ -213,23 +327,29 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         storage.save_manifest(
             job_id, section_models,
             {
-                "title": info.get("title", lowres_info.get("title", "")),
+                "title": info.get("title", ""),
                 "url": job.source if job.source.startswith("http") else "",
                 "duration": info.get("duration"),
                 "total_sections": len(rough_sections),
+                "time_chunks": len(time_chunks),
                 "streaming": True,
             },
         )
 
-        # Phase 3: Stream per-chunk
-        job.update_status(JobStatus.EXTRACTING, progress=0.3)
+        # Phase 4: Extract keyframes and spawn REFINE_SCENES per section
+        job.update_status(JobStatus.EXTRACTING, progress=0.6)
         storage.save_job(job)
         max_frames = job.options.get("max_frames", 3)
 
         for i, section in enumerate(rough_sections):
             section_dir = job_dir / "sections" / section["dir_name"] / "keyframes"
-            logger.info("[%s] Extracting frames for chunk %d/%d", job_id, i + 1, len(rough_sections))
-            frames = extract_keyframes(video_path, section, section_dir, max_frames=max_frames)
+            logger.info(
+                "[%s] Extracting frames for section %d/%d",
+                job_id, i + 1, len(rough_sections),
+            )
+            frames = extract_keyframes(
+                video_path, section, section_dir, max_frames=max_frames,
+            )
             frame_paths = [f["path"] for f in frames]
 
             queue.create_task(
@@ -239,18 +359,23 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
                     "chunk_index": i,
                     "frame_paths": frame_paths,
                     "transcript": section["transcript"],
-                    "timestamp_range": section.get("timestamp_range", [section["start"], section["end"]]),
+                    "timestamp_range": section.get(
+                        "timestamp_range", [section["start"], section["end"]],
+                    ),
                 },
             )
-            logger.info("[%s] Spawned REFINE_SCENES for chunk %d", job_id, i)
+            logger.info("[%s] Spawned REFINE_SCENES for section %d", job_id, i)
 
-            progress = 0.3 + 0.7 * ((i + 1) / len(rough_sections))
+            progress = 0.6 + 0.4 * ((i + 1) / len(rough_sections))
             job.update_status(JobStatus.EXTRACTING, progress=progress)
             storage.save_job(job)
 
         job.update_status(JobStatus.READY, progress=1.0)
         storage.save_job(job)
-        logger.info("[%s] Streaming pipeline complete. %d chunks queued.", job_id, len(rough_sections))
+        logger.info(
+            "[%s] Streaming pipeline complete. %d sections, %d REFINE_SCENES tasks.",
+            job_id, len(rough_sections), len(rough_sections),
+        )
 
     except Exception as e:
         logger.exception("[%s] Streaming pipeline failed: %s", job_id, e)

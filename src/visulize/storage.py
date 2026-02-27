@@ -28,6 +28,64 @@ class Storage:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
+    # --- Shared reference assets ---
+
+    @property
+    def ref_assets_dir(self) -> Path:
+        d = self.data_dir / "ref_assets"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def get_ref_dir(self, video_id: str) -> Path:
+        """Return (and create) the shared asset directory for *video_id*."""
+        d = self.ref_assets_dir / video_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def has_ref_video(self, video_id: str) -> bool:
+        """Check if a full-resolution video exists in ref_assets."""
+        ref_dir = self.ref_assets_dir / video_id
+        if not ref_dir.is_dir():
+            return False
+        return any(ref_dir.glob("*.mp4"))
+
+    def get_ref_video_path(self, video_id: str) -> Path | None:
+        """Return the path to the shared video file, or None."""
+        ref_dir = self.ref_assets_dir / video_id
+        if not ref_dir.is_dir():
+            return None
+        for mp4 in ref_dir.glob("*.mp4"):
+            if "_lowres" not in mp4.stem:
+                return mp4
+        return None
+
+    def get_ref_info(self, video_id: str) -> dict | None:
+        """Load yt-dlp info.json from ref_assets."""
+        ref_dir = self.ref_assets_dir / video_id
+        if not ref_dir.is_dir():
+            return None
+        for info_file in ref_dir.glob("*.info.json"):
+            try:
+                return json.loads(info_file.read_text())
+            except (json.JSONDecodeError, FileNotFoundError):
+                pass
+        return None
+
+    def save_ref_transcript(self, video_id: str, transcript: dict) -> None:
+        ref_dir = self.get_ref_dir(video_id)
+        self._atomic_write(ref_dir / "transcript.json", json.dumps(transcript, indent=2))
+
+    def load_ref_transcript(self, video_id: str) -> dict | None:
+        ref_dir = self.ref_assets_dir / video_id
+        path = ref_dir / "transcript.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read ref transcript %s: %s", path, exc)
+            return None
+
     # --- Atomic write helper ---
 
     def _atomic_write(self, path: Path, content: str) -> None:

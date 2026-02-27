@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -9,6 +10,25 @@ import logging
 from pathlib import Path
 
 logger = logging.getLogger("visulize.acquire")
+
+
+def extract_video_id(source: str) -> str | None:
+    """Extract a stable video ID from *source*.
+
+    For YouTube URLs, returns the 11-character video ID.
+    For other URLs, returns a short hash of the URL.
+    For local files, returns None (not shareable).
+    """
+    if not source.startswith("http"):
+        return None
+    # YouTube patterns: /watch?v=ID, /live/ID, youtu.be/ID, /embed/ID, /shorts/ID
+    match = re.search(
+        r"(?:v=|/v/|/embed/|/live/|/shorts/|youtu\.be/)([a-zA-Z0-9_-]{11})", source
+    )
+    if match:
+        return match.group(1)
+    # Non-YouTube URL — use a short hash for dedup
+    return hashlib.sha256(source.encode()).hexdigest()[:16]
 
 
 def download_video(source: str, output_dir: Path) -> dict:
