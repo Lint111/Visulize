@@ -15,14 +15,47 @@ logger = logging.getLogger("visulize.segment")
 
 
 def detect_scenes(video_path: Path, threshold: float = 27.0) -> list[tuple[float, float]]:
-    from scenedetect import open_video, SceneManager
-    from scenedetect.detectors import ContentDetector
+    """Detect scene boundaries using scenedetect CLI (subprocess).
+
+    Runs as a tracked subprocess so it's killable on job cancel and
+    bypasses the GIL for true parallelism across chunks.
+    """
+    import csv
+    import io
+
     logger.info("Detecting scenes in %s (threshold=%.1f)", video_path, threshold)
-    video = open_video(str(video_path))
-    sm = SceneManager()
-    sm.add_detector(ContentDetector(threshold=threshold))
-    sm.detect_scenes(video)
-    return [(s[0].get_seconds(), s[1].get_seconds()) for s in sm.get_scene_list()]
+    with tempfile.TemporaryDirectory(prefix="visulize_scenes_") as tmp_dir:
+        csv_prefix = Path(tmp_dir) / "scenes"
+        cmd = [
+            "scenedetect",
+            "-i", str(video_path),
+            "-b", "opencv",
+            "detect-content", "-t", str(threshold),
+            "list-scenes", "-o", tmp_dir, "-f", csv_prefix.name,
+            "--no-output-file",  # suppress scene list to stdout
+        ]
+        result = tracked_subprocess(cmd, capture_output=True, text=True, timeout=1800)
+
+        # scenedetect writes CSV as <prefix>-Scenes.csv
+        csv_files = list(Path(tmp_dir).glob("*-Scenes.csv"))
+        if not csv_files:
+            # No scenes found or no CSV generated — treat as single scene
+            logger.info("No scenes CSV generated for %s", video_path)
+            return []
+
+        scenes: list[tuple[float, float]] = []
+        csv_text = csv_files[0].read_text()
+        reader = csv.DictReader(io.StringIO(csv_text), skipinitialspace=True)
+        for row in reader:
+            # CSV columns: Scene Number, Start Timecode, Start Frame,
+            # Start Time (seconds), End Timecode, End Frame, End Time (seconds), Length (seconds)
+            start = float(row.get("Start Time (seconds)", 0))
+            end = float(row.get("End Time (seconds)", 0))
+            if end > start:
+                scenes.append((start, end))
+
+        logger.info("Detected %d scenes in %s", len(scenes), video_path)
+        return scenes
 
 
 def build_sections(scenes, transcript, min_section_sec=15.0):

@@ -43,15 +43,31 @@ class TestBuildSections:
 
 
 class TestDetectScenes:
-    @patch("scenedetect.SceneManager")
-    @patch("scenedetect.open_video")
-    def test_detect_scenes_returns_tuples(self, mock_open, MockSM):
-        mock_sm = MagicMock()
-        MockSM.return_value = mock_sm
-        mock_start = MagicMock()
-        mock_start.get_seconds.return_value = 0.0
-        mock_end = MagicMock()
-        mock_end.get_seconds.return_value = 15.0
-        mock_sm.get_scene_list.return_value = [(mock_start, mock_end)]
+    @patch("visulize.pipeline.segment.tracked_subprocess")
+    def test_detect_scenes_returns_tuples(self, mock_sub, tmp_path):
+        # Simulate scenedetect CLI writing a CSV
+        csv_content = (
+            "Scene Number,Start Timecode,Start Frame,"
+            "Start Time (seconds),End Timecode,End Frame,"
+            "End Time (seconds),Length (seconds)\n"
+            "1,00:00:00.000,0,0.0,00:00:15.000,450,15.0,15.0\n"
+        )
+        def _fake_run(cmd, **kwargs):
+            # Find the output dir from the command args
+            out_idx = cmd.index("-o") + 1
+            out_dir = Path(cmd[out_idx])
+            prefix_idx = cmd.index("-f") + 1
+            prefix = cmd[prefix_idx]
+            csv_path = out_dir / f"{prefix}-Scenes.csv"
+            csv_path.write_text(csv_content)
+            return MagicMock(returncode=0)
+
+        mock_sub.side_effect = _fake_run
         scenes = detect_scenes(Path("fake.mp4"))
         assert scenes == [(0.0, 15.0)]
+
+    @patch("visulize.pipeline.segment.tracked_subprocess")
+    def test_detect_scenes_no_csv_returns_empty(self, mock_sub):
+        mock_sub.return_value = MagicMock(returncode=0)
+        scenes = detect_scenes(Path("fake.mp4"))
+        assert scenes == []

@@ -43,7 +43,6 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
         video_path, info, transcript = _acquire_shared_assets(
             job.source, job_dir, storage, whisper_model=whisper_model,
         )
-        storage.save_transcript(job_id, transcript)
 
         # Label the job directory with the video title
         title = info.get("title", "")
@@ -264,7 +263,6 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         video_path, info, transcript = _acquire_shared_assets(
             job.source, job_dir, storage, whisper_model=whisper_model,
         )
-        storage.save_transcript(job_id, transcript)
 
         title = info.get("title", "")
         if title:
