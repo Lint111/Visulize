@@ -879,6 +879,16 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(entry)
                 lines.append("")
 
+            figures = ng.get("generated_figures", [])
+            if figures:
+                lines.append("**Visual Reference:**")
+                lines.append("")
+                for fig in figures:
+                    fig_path = fig.get("path", "")
+                    caption = fig.get("caption", "Visual reference")
+                    lines.append(f"![{caption}]({fig_path})")
+                lines.append("")
+
     output_path = output_dir / "knowledge.md"
     output_path.write_text("\n".join(lines))
     return output_path
@@ -909,6 +919,7 @@ def _normalize_node_graph(ng: dict) -> dict:
         "nodes": ng.get("nodes", []),
         "connections": ng.get("connections", []),
         "data_flow_description": ng.get("data_flow_description", ng.get("description", "")),
+        "generated_figures": ng.get("generated_figures", ng.get("figures", [])),
     }
 
 

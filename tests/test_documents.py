@@ -1292,3 +1292,50 @@ class TestSkillParameterPropagation:
         text = path.read_text()
         assert "**Parameters:**" in text
         assert "subdivisions=100" in text
+
+
+class TestVariantRendering:
+    def test_generated_figures_rendered_in_knowledge(self, tmp_path):
+        """knowledge.md renders generated_figures from node graphs inline."""
+        context = _make_rich_context()
+        context["node_graphs"] = {
+            1: {
+                "graph_title": "Grass Distribution",
+                "graph_type": "geometry_nodes",
+                "software": "Blender",
+                "mermaid": "```mermaid\ngraph LR\n  A --> B\n```",
+                "data_flow_description": "Points on faces.",
+                "generated_figures": [
+                    {
+                        "path": "../sections/001/keyframes/variants/frame_001_crop_0.png",
+                        "caption": "Distribution node cluster detail",
+                        "purpose": "detail",
+                    },
+                    {
+                        "path": "../sections/001/keyframes/variants/frame_001_callouts.png",
+                        "caption": "Key parameters annotated",
+                        "purpose": "callout",
+                    },
+                ],
+            }
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Distribution node cluster detail" in text
+        assert "Key parameters annotated" in text
+        assert "variants/frame_001_crop_0.png" in text
+        assert "variants/frame_001_callouts.png" in text
+        assert "**Visual Reference:**" in text
+
+    def test_no_figures_when_absent(self, tmp_path):
+        """No Visual Reference section when generated_figures is empty."""
+        context = _make_rich_context()
+        context["node_graphs"] = {
+            1: {
+                "graph_title": "Simple Graph",
+                "mermaid": "```mermaid\ngraph LR\n  A --> B\n```",
+            }
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "**Visual Reference:**" not in text
