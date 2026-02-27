@@ -365,14 +365,16 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         # Step 3b: Parallel scene detection with streaming callback
         threshold = job.options.get("scene_threshold", 27.0)
         max_workers = job.options.get("scene_workers", 4)
+        downscale = job.options.get("scene_downscale", 4)
         logger.info(
-            "[%s] Running parallel scene detection on %d chunks (%d workers, 480p downscale)...",
-            job_id, len(time_chunks), max_workers,
+            "[%s] Running parallel scene detection on %d chunks (%d workers, %dx downscale)...",
+            job_id, len(time_chunks), max_workers, downscale,
         )
         detect_scenes_parallel(
             video_path, time_chunks,
             threshold=threshold,
             max_workers=max_workers,
+            downscale=downscale,
             on_chunk_done=_on_chunk_done,
         )
 

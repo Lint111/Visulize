@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -14,47 +13,77 @@ from visulize.process_registry import tracked_subprocess
 logger = logging.getLogger("visulize.segment")
 
 
-def detect_scenes(video_path: Path, threshold: float = 27.0) -> list[tuple[float, float]]:
+def detect_scenes(
+    video_path: Path,
+    threshold: float = 27.0,
+    start_time: float | None = None,
+    end_time: float | None = None,
+    downscale: int = 0,
+) -> list[tuple[float, float]]:
     """Detect scene boundaries using scenedetect CLI (subprocess).
 
     Runs as a tracked subprocess so it's killable on job cancel and
     bypasses the GIL for true parallelism across chunks.
+
+    Parameters
+    ----------
+    start_time, end_time : float, optional
+        Restrict detection to a time range (seconds).  Uses scenedetect's
+        native ``time`` command — no intermediate file needed.
+    downscale : int
+        Integer downscale factor (e.g. 2 = half resolution).  0 = auto.
     """
     import csv
     import io
 
-    logger.info("Detecting scenes in %s (threshold=%.1f)", video_path, threshold)
+    label = f"{video_path.name}"
+    if start_time is not None:
+        label += f" [{start_time:.0f}-{end_time:.0f}s]"
+    logger.info("Detecting scenes in %s (threshold=%.1f, downscale=%d)", label, threshold, downscale)
+
     with tempfile.TemporaryDirectory(prefix="visulize_scenes_") as tmp_dir:
         csv_prefix = Path(tmp_dir) / "scenes"
         cmd = [
             "scenedetect",
             "-i", str(video_path),
             "-b", "opencv",
+        ]
+        if downscale > 0:
+            cmd += ["-d", str(downscale)]
+
+        # Time range (must come before detector command)
+        if start_time is not None or end_time is not None:
+            cmd.append("time")
+            if start_time is not None:
+                cmd += ["--start", f"{start_time:.3f}"]
+            if end_time is not None:
+                cmd += ["--end", f"{end_time:.3f}"]
+
+        cmd += [
             "detect-content", "-t", str(threshold),
             "list-scenes", "-o", tmp_dir, "-f", csv_prefix.name,
-            "--no-output-file",  # suppress scene list to stdout
+            "--no-output-file",
         ]
-        result = tracked_subprocess(cmd, capture_output=True, text=True, timeout=1800)
 
-        # scenedetect writes CSV as <prefix>-Scenes.csv
+        duration = (end_time or 0) - (start_time or 0) if end_time else 0
+        timeout = max(1800, int(duration * 2)) if duration > 0 else 1800
+        tracked_subprocess(cmd, capture_output=True, text=True, timeout=timeout)
+
         csv_files = list(Path(tmp_dir).glob("*-Scenes.csv"))
         if not csv_files:
-            # No scenes found or no CSV generated — treat as single scene
-            logger.info("No scenes CSV generated for %s", video_path)
+            logger.info("No scenes CSV generated for %s", label)
             return []
 
         scenes: list[tuple[float, float]] = []
         csv_text = csv_files[0].read_text()
         reader = csv.DictReader(io.StringIO(csv_text), skipinitialspace=True)
         for row in reader:
-            # CSV columns: Scene Number, Start Timecode, Start Frame,
-            # Start Time (seconds), End Timecode, End Frame, End Time (seconds), Length (seconds)
             start = float(row.get("Start Time (seconds)", 0))
             end = float(row.get("End Time (seconds)", 0))
             if end > start:
                 scenes.append((start, end))
 
-        logger.info("Detected %d scenes in %s", len(scenes), video_path)
+        logger.info("Detected %d scenes in %s", len(scenes), label)
         return scenes
 
 
@@ -125,47 +154,19 @@ def build_sections(scenes, transcript, min_section_sec=15.0):
     return merged
 
 
-def _split_and_downscale_chunk(
-    video_path: Path,
-    chunk: dict,
-    output_dir: Path,
-    downscale_height: int = 480,
-) -> tuple[int, Path, float]:
-    """Split a time range from the video and downscale for fast scene detection."""
-    idx = chunk["index"]
-    start = chunk["start"]
-    end = chunk["end"]
-    chunk_path = output_dir / f"chunk_{idx:03d}.mp4"
-
-    cmd = [
-        "ffmpeg", "-y",
-        "-ss", str(start), "-to", str(end),
-        "-i", str(video_path),
-        "-vf", f"scale=-2:{downscale_height}",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-        "-an",  # drop audio — not needed for scene detection
-        "-loglevel", "error",
-        str(chunk_path),
-    ]
-    duration = end - start
-    # Timeout scales with chunk duration: 1s per 1s of video, minimum 120s
-    encode_timeout = max(120, int(duration))
-    logger.info("Splitting+downscaling chunk %d (%.1f-%.1fs -> %dp, timeout=%ds)", idx, start, end, downscale_height, encode_timeout)
-    tracked_subprocess(cmd, check=True, capture_output=True, timeout=encode_timeout)
-    return idx, chunk_path, start
-
-
 def detect_scenes_parallel(
     video_path: Path,
     chunks: list[dict],
     threshold: float = 27.0,
     max_workers: int = 4,
+    downscale: int = 4,
     on_chunk_done: Callable[[int, list[tuple[float, float]]], None] | None = None,
 ) -> dict[int, list[tuple[float, float]]]:
     """Run scene detection on multiple time ranges in parallel.
 
-    Splits *video_path* into temporary chunk files, downscales to 480p for
-    speed, then runs :func:`detect_scenes` on each chunk concurrently.
+    Uses scenedetect's native ``time --start/--end`` and ``--downscale``
+    options to process each chunk directly from the source video — no
+    intermediate files or re-encoding needed.
 
     When *on_chunk_done* is provided, it is called immediately as each chunk
     finishes with ``(chunk_index, scenes)``.  This allows the caller to start
@@ -177,35 +178,29 @@ def detect_scenes_parallel(
     """
     results: dict[int, list[tuple[float, float]]] = {}
 
-    with tempfile.TemporaryDirectory(prefix="visulize_chunks_") as tmp_dir:
-        tmp_path = Path(tmp_dir)
+    def _detect_chunk(chunk: dict) -> tuple[int, list[tuple[float, float]]]:
+        idx = chunk["index"]
+        scenes = detect_scenes(
+            video_path,
+            threshold=threshold,
+            start_time=chunk["start"],
+            end_time=chunk["end"],
+            downscale=downscale,
+        )
+        return idx, scenes
 
-        # Step 1: Split + downscale chunks in parallel (much faster than
-        # sequential stream-copy since we re-encode to tiny 480p files)
-        chunk_files: list[tuple[int, Path, float]] = []
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            split_futures = {
-                pool.submit(_split_and_downscale_chunk, video_path, chunk, tmp_path): chunk
-                for chunk in chunks
-            }
-            for future in as_completed(split_futures):
-                idx, path, offset = future.result()
-                chunk_files.append((idx, path, offset))
-                logger.info("Chunk %d split+downscaled: %s", idx, path)
+    logger.info(
+        "Running parallel scene detection on %d chunks (%d workers, %dx downscale)",
+        len(chunks), max_workers, downscale,
+    )
 
-        # Step 2: Detect scenes on each chunk in parallel
-        def _detect_chunk(args: tuple[int, Path, float]) -> tuple[int, list[tuple[float, float]]]:
-            idx, path, offset = args
-            scenes = detect_scenes(path, threshold=threshold)
-            return idx, [(s + offset, e + offset) for s, e in scenes]
-
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {pool.submit(_detect_chunk, cf): cf[0] for cf in chunk_files}
-            for future in as_completed(futures):
-                idx, scenes = future.result()
-                results[idx] = scenes
-                logger.info("Chunk %d: detected %d scenes", idx, len(scenes))
-                if on_chunk_done is not None:
-                    on_chunk_done(idx, scenes)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(_detect_chunk, c): c["index"] for c in chunks}
+        for future in as_completed(futures):
+            idx, scenes = future.result()
+            results[idx] = scenes
+            logger.info("Chunk %d: detected %d scenes", idx, len(scenes))
+            if on_chunk_done is not None:
+                on_chunk_done(idx, scenes)
 
     return results

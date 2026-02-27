@@ -193,7 +193,7 @@ class TestStreamingPipeline:
             0: [(0.0, 30.0), (30.0, 60.0)],
             1: [(60.0, 90.0), (90.0, 120.0)],
         }
-        def _fake_detect(video_path, chunks, threshold=27.0, max_workers=4, on_chunk_done=None):
+        def _fake_detect(video_path, chunks, threshold=27.0, max_workers=4, downscale=4, on_chunk_done=None):
             for idx, scenes in chunk_scenes.items():
                 if on_chunk_done is not None:
                     on_chunk_done(idx, scenes)
