@@ -26,3 +26,31 @@ def test_analyze_frames_schema_has_selected_frames():
 def test_analyze_frames_prompt_mentions_frame_selection():
     prompt = RESULT_SCHEMAS[TaskType.ANALYZE_FRAMES]["_prompt"]
     assert "selected_frames" in prompt.lower() or "frame selection" in prompt.lower()
+
+
+def test_annotate_section_prompt_instructs_annotations():
+    prompt = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]["_prompt"]
+    assert "annotation" in prompt.lower()
+    assert any(word in prompt.lower() for word in ["highlight", "box", "ui element", "ui panel"])
+
+
+def test_validate_result_catches_empty():
+    from visulize.work.schemas import validate_result
+
+    errors = validate_result(TaskType.REFINE_SCENES, {})
+    assert len(errors) > 0
+    assert any("empty" in e.lower() for e in errors)
+
+
+def test_validate_result_catches_empty_list():
+    from visulize.work.schemas import validate_result
+
+    errors = validate_result(TaskType.REFINE_SCENES, {"sections": []})
+    assert len(errors) > 0
+
+
+def test_validate_result_passes_valid():
+    from visulize.work.schemas import validate_result
+
+    errors = validate_result(TaskType.COMPILE_SUMMARY, {"compiled_summary": "Test summary"})
+    assert len(errors) == 0

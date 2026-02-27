@@ -23,6 +23,7 @@ from visulize.export.summary import compile_summary
 from visulize.export.instructions import compile_instructions
 from visulize.export.skill import compile_skill
 from visulize.process_registry import init_registry, get_registry
+from visulize.work.schemas import validate_result
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 logger = logging.getLogger("visulize")
@@ -146,6 +147,18 @@ def _handle_submit_result(
 ) -> dict:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
+
+        # Validate result against schema (non-blocking — warnings only)
+        task_obj = queue.get_task(task_id, job_id)
+        validation_warnings: list[str] = []
+        if task_obj is not None:
+            validation_warnings = validate_result(task_obj.type, result)
+            if validation_warnings:
+                logger.warning(
+                    "Validation warnings for task %s (%s): %s",
+                    task_id, task_obj.type, validation_warnings,
+                )
+
         task = queue.submit_result(task_id, job_id, result=result)
         scheduler = Scheduler(queue, storage)
         new_tasks = scheduler.evaluate(job_id, task)
@@ -161,6 +174,7 @@ def _handle_submit_result(
                 }
                 for t in new_tasks
             ],
+            "validation_warnings": validation_warnings,
         }
 
 

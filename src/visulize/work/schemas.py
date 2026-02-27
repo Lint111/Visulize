@@ -152,7 +152,15 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Extract CONCRETE key_techniques — specific tool operations, settings, or methods taught. "
             "Provide an analytical section_title (5-8 words) that captures WHAT is taught, not 'The speaker discusses...' "
             "Do NOT just describe what happens — extract the actionable knowledge. "
-            "key_techniques: use short canonical names (3-6 words each). No verbose descriptions."
+            "key_techniques: use short canonical names (3-6 words each). No verbose descriptions. "
+            "ANNOTATIONS: For each keyframe, identify 1-3 regions of interest and produce "
+            "annotation entries. Highlight: UI panels being discussed, node graphs, parameter "
+            "values, viewport features, or any region the transcript references. Use: "
+            "- type='box' for UI panels, property editors, parameter groups "
+            "- type='highlight' for specific values, node labels, important text "
+            "- type='arrow' for data flow direction or sequence indicators "
+            "Coordinates are pixel-relative to the frame (estimate from visual context). "
+            "Every section should have at least 1 annotation per keyframe."
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
@@ -416,3 +424,25 @@ RESULT_SCHEMAS: dict[str, dict] = {
 def get_schema(task_type: str) -> dict | None:
     """Return the result schema for a task type, or None if not defined."""
     return RESULT_SCHEMAS.get(task_type)
+
+
+def validate_result(task_type, result: dict) -> list[str]:
+    """Validate a result dict against its schema. Returns list of error/warning strings."""
+    schema = RESULT_SCHEMAS.get(task_type)
+    if schema is None:
+        return []
+
+    errors = []
+    required_keys = [k for k in schema if not k.startswith("_")]
+
+    if not result:
+        errors.append(f"Result is empty — expected keys: {required_keys}")
+        return errors
+
+    for key in required_keys:
+        if key not in result:
+            errors.append(f"Missing required field '{key}'")
+        elif isinstance(schema[key], list) and isinstance(result[key], list) and len(result[key]) == 0:
+            errors.append(f"Field '{key}' is an empty list — expected content")
+
+    return errors
