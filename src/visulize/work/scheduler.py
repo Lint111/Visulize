@@ -8,6 +8,26 @@ from visulize.work.queue import WorkQueue
 from visulize.work.models import Task, TaskType, TaskStatus
 
 
+def _apply_frame_selection(section: dict, selected_frames: list[dict]) -> dict:
+    """Prune section keyframe_paths based on agent frame selection."""
+    paths = section.get("keyframe_paths", [])
+    if not selected_frames or not paths:
+        return section
+
+    kept_indices = {
+        s["frame_index"] for s in selected_frames
+        if s.get("keep", True) and s["frame_index"] < len(paths)
+    }
+
+    if not kept_indices:
+        kept_indices = {0}
+
+    pruned = [p for i, p in enumerate(paths) if i in kept_indices]
+    result = dict(section)
+    result["keyframe_paths"] = pruned
+    return result
+
+
 def _redistribute_frames(sub_sections: list[dict], parent_frames: list[str]) -> None:
     """Distribute parent keyframes across sub-sections that lack their own.
 
@@ -210,6 +230,15 @@ class Scheduler:
                 t.context.get("frame_paths", []) for t in section_tasks
                 if t.type == TaskType.ANALYZE_FRAMES
             )
+            # Apply smart frame selection from analyze result
+            analysis_data = analyze_result.get("analysis", analyze_result) if isinstance(analyze_result, dict) else {}
+            if isinstance(analysis_data, dict) and "analysis" in analysis_data and isinstance(analysis_data["analysis"], dict):
+                analysis_data = analysis_data["analysis"]
+            selected_frames = analysis_data.get("selected_frames", []) if isinstance(analysis_data, dict) else []
+            section_for_pruning = {"keyframe_paths": frame_paths}
+            pruned_section = _apply_frame_selection(section_for_pruning, selected_frames)
+            frame_paths = pruned_section["keyframe_paths"]
+
             dep_ids = [
                 t.id for t in section_tasks
                 if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)

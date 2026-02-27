@@ -131,3 +131,11 @@ class TestDeduplicateFrames:
             {"path": self._make_frame(tmp_path / "f0.png", (100, 100, 100)), "timestamp": 1.0},
         ]
         assert deduplicate_frames(frames, threshold=5) == []
+
+
+def test_extract_keyframes_default_count_is_10():
+    """Default max_frames should be 10 for over-sampling."""
+    import inspect
+    from visulize.pipeline.extract import extract_keyframes
+    sig = inspect.signature(extract_keyframes)
+    assert sig.parameters["max_frames"].default == 10

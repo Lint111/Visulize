@@ -63,7 +63,7 @@ def deduplicate_frames(
     return duplicates
 
 
-def extract_keyframes(video_path, section, output_dir, max_frames=3):
+def extract_keyframes(video_path, section, output_dir, max_frames=10):
     output_dir.mkdir(parents=True, exist_ok=True)
     start = section["start"]
     end = section["end"]

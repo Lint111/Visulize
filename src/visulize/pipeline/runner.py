@@ -60,7 +60,7 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
         # Phase 4: Extract frames and spawn tasks
         job.update_status(JobStatus.EXTRACTING, progress=0.6)
         storage.save_job(job)
-        max_frames = job.options.get("max_frames", 3)
+        max_frames = job.options.get("max_frames", 10)
         section_dicts = []
 
         for i, section in enumerate(sections):
@@ -285,7 +285,7 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         # Build a lookup from chunk index -> chunk dict
         chunk_by_index = {c["index"]: c for c in time_chunks}
         total_chunks = len(time_chunks)
-        max_frames = job.options.get("max_frames", 3)
+        max_frames = job.options.get("max_frames", 10)
 
         # Shared state for streaming dispatch (protected by lock)
         lock = threading.Lock()

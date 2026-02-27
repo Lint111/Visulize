@@ -36,7 +36,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "it shows a visual node graph (Blender Geometry Nodes, Shader Editor, "
             "UE Blueprints, Houdini VOPs, Substance Designer, etc.). Set node_graph_type "
             "and node_graph_software accordingly. If no node graph, set contains_node_graph=false "
-            "and leave type/software as null."
+            "and leave type/software as null. "
+            "FRAME SELECTION: You receive up to 10 candidate frames. Evaluate each for: "
+            "(a) visual uniqueness — does it show something different from other frames? "
+            "(b) transcript alignment — does it illustrate what is being discussed? "
+            "(c) information density — does it contain readable text, parameters, or UI details? "
+            "Select 3-5 best frames. Mark the rest for dropping with a reason."
         ),
         "analysis": {
             "description": "1-2 sentence description of what the frames show",
@@ -58,6 +63,18 @@ RESULT_SCHEMAS: dict[str, dict] = {
                 }
             ],
             "techniques_observed": ["Technique name 1", "Technique name 2"],
+            "selected_frames": [
+                {
+                    "frame_index": 0,
+                    "keep": True,
+                    "reason": "Shows unique node graph not in other frames",
+                },
+                {
+                    "frame_index": 1,
+                    "keep": False,
+                    "reason": "Near-identical to frame 0, same viewport angle",
+                },
+            ],
         },
     },
     TaskType.ANALYZE_NODE_GRAPH: {

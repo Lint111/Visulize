@@ -3,7 +3,7 @@
 import pytest
 
 from visulize.work.queue import WorkQueue
-from visulize.work.scheduler import Scheduler, _redistribute_frames
+from visulize.work.scheduler import Scheduler, _redistribute_frames, _apply_frame_selection
 from visulize.work.models import Job, TaskType, TaskStatus, Section
 from visulize.storage import Storage
 
@@ -1148,3 +1148,33 @@ class TestClaimExpiry:
 
         with pytest.raises(ValueError, match="not claimed"):
             queue.unclaim(t.id, job.id)
+
+
+def test_apply_frame_selection_prunes():
+    section = {"keyframe_paths": ["f0.png", "f1.png", "f2.png", "f3.png", "f4.png"]}
+    selected = [
+        {"frame_index": 0, "keep": True, "reason": "unique"},
+        {"frame_index": 1, "keep": False, "reason": "duplicate"},
+        {"frame_index": 2, "keep": True, "reason": "shows params"},
+        {"frame_index": 3, "keep": False, "reason": "blurry"},
+        {"frame_index": 4, "keep": True, "reason": "different view"},
+    ]
+    result = _apply_frame_selection(section, selected)
+    assert len(result["keyframe_paths"]) == 3
+    assert result["keyframe_paths"] == ["f0.png", "f2.png", "f4.png"]
+
+
+def test_apply_frame_selection_keeps_all_when_empty():
+    section = {"keyframe_paths": ["a.png", "b.png", "c.png"]}
+    result = _apply_frame_selection(section, [])
+    assert len(result["keyframe_paths"]) == 3
+
+
+def test_apply_frame_selection_keeps_minimum():
+    section = {"keyframe_paths": ["a.png", "b.png"]}
+    selected = [
+        {"frame_index": 0, "keep": False, "reason": "bad"},
+        {"frame_index": 1, "keep": False, "reason": "bad"},
+    ]
+    result = _apply_frame_selection(section, selected)
+    assert len(result["keyframe_paths"]) >= 1
