@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from PIL import Image
+from visulize.process_registry import tracked_subprocess
 
 logger = logging.getLogger("visulize.extract")
 
@@ -73,7 +74,7 @@ def extract_keyframes(video_path, section, output_dir, max_frames=3):
         timestamp = start + interval * (i + 1)
         out_path = output_dir / f"frame_{i:03d}.png"
         try:
-            subprocess.run(
+            tracked_subprocess(
                 ["ffmpeg", "-y", "-ss", f"{timestamp:.3f}", "-i", str(video_path),
                  "-frames:v", "1", "-q:v", "2", str(out_path)],
                 capture_output=True, check=True, timeout=300,
@@ -94,7 +95,7 @@ def extract_keyframes(video_path, section, output_dir, max_frames=3):
         if abs(new_ts - frames[idx]["timestamp"]) > 0.5:
             out_path = output_dir / f"frame_{idx:03d}.png"
             try:
-                subprocess.run(
+                tracked_subprocess(
                     ["ffmpeg", "-y", "-ss", f"{new_ts:.3f}", "-i", str(video_path),
                      "-frames:v", "1", "-q:v", "2", str(out_path)],
                     capture_output=True, check=True, timeout=300,

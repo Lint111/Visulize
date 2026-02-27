@@ -12,6 +12,7 @@ from visulize.work.scheduler import Scheduler
 from visulize.pipeline.acquire import download_video, get_transcript, extract_video_id
 from visulize.pipeline.segment import detect_scenes, build_sections, detect_scenes_parallel
 from visulize.pipeline.extract import extract_keyframes
+from visulize.process_registry import set_current_job
 
 logger = logging.getLogger("visulize.runner")
 
@@ -22,6 +23,7 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
     Called from a background thread by the MCP server.
     Creates tasks for the agent to pick up via poll_work.
     """
+    set_current_job(job_id)
     job = storage.load_job(job_id)
     if job is None:
         logger.error("Job %s not found", job_id)
@@ -243,6 +245,7 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
     """
     import threading
 
+    set_current_job(job_id)
     job = storage.load_job(job_id)
     if job is None:
         logger.error("Job %s not found", job_id)

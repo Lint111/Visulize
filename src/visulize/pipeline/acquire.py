@@ -9,6 +9,8 @@ import subprocess
 import logging
 from pathlib import Path
 
+from visulize.process_registry import tracked_subprocess
+
 logger = logging.getLogger("visulize.acquire")
 
 
@@ -48,7 +50,7 @@ def download_video(source: str, output_dir: Path) -> dict:
         ]
         logger.info("Downloading: %s", source)
         try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=3600)
+            tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=3600)
         except subprocess.TimeoutExpired:
             logger.error("yt-dlp download timed out after 3600s for %s", source)
             raise RuntimeError(f"Download timed out after 3600s: {source}")
@@ -81,7 +83,7 @@ def download_lowres(source: str, output_dir: Path) -> dict:
     ]
     logger.info("Downloading low-res for pre-scan: %s", source)
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=3600)
+        tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=3600)
     except subprocess.TimeoutExpired:
         logger.error("yt-dlp low-res download timed out after 3600s for %s", source)
         raise RuntimeError(f"Low-res download timed out after 3600s: {source}")

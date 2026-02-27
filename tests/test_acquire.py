@@ -7,7 +7,7 @@ from visulize.pipeline.acquire import download_video, download_lowres, transcrib
 
 
 class TestDownloadVideo:
-    @patch("visulize.pipeline.acquire.subprocess.run")
+    @patch("visulize.pipeline.acquire.tracked_subprocess")
     def test_download_creates_info_json(self, mock_run, tmp_path):
         info = {"id": "abc123", "title": "Test Video", "duration": 120}
         info_path = tmp_path / "abc123.info.json"
@@ -18,7 +18,7 @@ class TestDownloadVideo:
         assert result["title"] == "Test Video"
         mock_run.assert_called_once()
 
-    @patch("visulize.pipeline.acquire.subprocess.run")
+    @patch("visulize.pipeline.acquire.tracked_subprocess")
     def test_download_local_file_returns_minimal_info(self, mock_run, tmp_path):
         video = tmp_path / "local.mp4"
         video.write_text("fake")
@@ -33,7 +33,7 @@ class TestDownloadLowres:
         assert result["id"] == "video"
         assert "local_path" in result
 
-    @patch("visulize.pipeline.acquire.subprocess.run")
+    @patch("visulize.pipeline.acquire.tracked_subprocess")
     def test_url_calls_ytdlp_with_worst_format(self, mock_run, tmp_path):
         mock_run.return_value = MagicMock(returncode=0)
         out_dir = tmp_path / "out"

@@ -14,7 +14,7 @@ from visulize.pipeline.extract import (
 
 
 class TestExtractKeyframes:
-    @patch("visulize.pipeline.extract.subprocess.run")
+    @patch("visulize.pipeline.extract.tracked_subprocess")
     def test_extracts_correct_number_of_frames(self, mock_run, tmp_path):
         section = {"start": 10.0, "end": 40.0}
         output_dir = tmp_path / "frames"
@@ -25,7 +25,7 @@ class TestExtractKeyframes:
         assert len(frames) == 3
         assert mock_run.call_count == 3
 
-    @patch("visulize.pipeline.extract.subprocess.run")
+    @patch("visulize.pipeline.extract.tracked_subprocess")
     def test_frame_timestamps_are_evenly_spaced(self, mock_run, tmp_path):
         section = {"start": 0.0, "end": 40.0}
         output_dir = tmp_path / "frames"

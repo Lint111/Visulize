@@ -9,6 +9,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from visulize.process_registry import tracked_subprocess
+
 logger = logging.getLogger("visulize.segment")
 
 
@@ -113,7 +115,7 @@ def _split_and_downscale_chunk(
         str(chunk_path),
     ]
     logger.info("Splitting+downscaling chunk %d (%.1f-%.1fs -> %dp)", idx, start, end, downscale_height)
-    subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+    tracked_subprocess(cmd, check=True, capture_output=True, timeout=300)
     return idx, chunk_path, start
 
 

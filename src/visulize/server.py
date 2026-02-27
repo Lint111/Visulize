@@ -1,4 +1,4 @@
-"""Visulize MCP server -- 12 tools for video-to-knowledge processing."""
+"""Visulize MCP server -- video-to-knowledge processing with process tracking."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from visulize.pipeline.ocr import extract_text
 from visulize.export.summary import compile_summary
 from visulize.export.instructions import compile_instructions
 from visulize.export.skill import compile_skill
+from visulize.process_registry import init_registry, get_registry
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 logger = logging.getLogger("visulize")
@@ -33,6 +34,16 @@ _executor = concurrent.futures.ThreadPoolExecutor(max_workers=_max_workers)
 _job_locks: dict[str, threading.Lock] = {}
 _locks_lock = threading.Lock()
 
+DATA_DIR = Path(os.environ.get("VISULIZE_DATA_DIR", "./data"))
+
+# Initialize process registry + recover stale jobs from previous crashes
+_registry = init_registry(data_dir=DATA_DIR)
+_startup_storage = Storage(data_dir=DATA_DIR)
+_recovered = _registry.recover_stale_jobs(_startup_storage)
+if _recovered:
+    logger.info("Recovered %d stale jobs on startup: %s", len(_recovered), _recovered)
+del _startup_storage, _recovered
+
 
 def _get_job_lock(job_id: str) -> threading.Lock:
     """Get or create a per-job lock for concurrent access protection."""
@@ -40,9 +51,6 @@ def _get_job_lock(job_id: str) -> threading.Lock:
         if job_id not in _job_locks:
             _job_locks[job_id] = threading.Lock()
         return _job_locks[job_id]
-
-
-DATA_DIR = Path(os.environ.get("VISULIZE_DATA_DIR", "./data"))
 
 
 def _get_storage() -> Storage:
@@ -370,9 +378,10 @@ async def submit_video(url_or_path: str, options: dict | None = None) -> dict:
     opts = options or {}
     if opts.get("streaming", False):
         from visulize.pipeline.runner import run_streaming_pipeline
-        loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
+        future = loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
     else:
-        loop.run_in_executor(_executor, run_pipeline, job.id, storage)
+        future = loop.run_in_executor(_executor, run_pipeline, job.id, storage)
+    _registry.register_pipeline(job.id, future)
     logger.info("Submitted job %s: %s (streaming=%s)", job.id, url_or_path, opts.get("streaming", False))
     return {"job_id": job.id, "status": "downloading"}
 
@@ -599,6 +608,34 @@ async def export_artifacts(job_id: str) -> dict:
         job_id: The job ID.
     """
     return _handle_export_artifacts(job_id, _get_storage())
+
+
+@mcp.tool()
+async def cancel_job(job_id: str) -> dict:
+    """Cancel a running pipeline and kill its child processes.
+
+    Stops the background pipeline thread and terminates any ffmpeg/yt-dlp
+    subprocesses associated with the job. The job is marked as errored.
+
+    Args:
+        job_id: The job ID to cancel.
+    """
+    result = _registry.cancel_job(job_id)
+    # Mark the job as errored
+    storage = _get_storage()
+    job = storage.load_job(job_id)
+    if job is not None and job.status not in (JobStatus.READY, JobStatus.ERROR):
+        job.update_status(JobStatus.ERROR)
+        job.error = "Cancelled by user"
+        storage.save_job(job)
+        result["job_status"] = "error"
+    return result
+
+
+@mcp.tool()
+async def server_health() -> dict:
+    """Check server health: active pipelines, tracked child processes, uptime."""
+    return _registry.get_health()
 
 
 def main():
