@@ -990,6 +990,12 @@ class TestNodeGraphSpawning:
         assert "connections" in schema
         assert "graph_title" in schema
         assert "data_flow_description" in schema
+        assert "generated_figures" in schema
+        assert isinstance(schema["generated_figures"], list)
+        fig = schema["generated_figures"][0]
+        assert "path" in fig
+        assert "caption" in fig
+        assert "purpose" in fig
 
     def test_analyze_frames_schema_has_node_graph_fields(self):
         """ANALYZE_FRAMES schema should include node graph detection fields."""

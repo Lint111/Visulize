@@ -78,7 +78,9 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Use subgraph blocks for node groups/frames. "
             "- Be accurate to what is VISIBLE — do not invent nodes or connections. "
             "- Include parameter values in node labels when readable "
-            "(e.g., 'noise[Noise Texture\\nScale: 5.0]')."
+            "(e.g., 'noise[Noise Texture\\nScale: 5.0]'). "
+            "FIGURES: If you used crop_frame or composite_frame to create visual figures, "
+            "list them in generated_figures with captions explaining what each shows."
         ),
         "graph_title": "Descriptive title for the node graph",
         "graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|other",
@@ -101,6 +103,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             }
         ],
         "data_flow_description": "1-2 sentence description of what this graph does",
+        "generated_figures": [
+            {
+                "path": "path to generated figure",
+                "caption": "What this figure shows",
+                "purpose": "overview|detail|callout|comparison",
+            }
+        ],
     },
     TaskType.SUMMARIZE_TRANSCRIPT: {
         "_description": "Summarize the transcript section concisely.",
