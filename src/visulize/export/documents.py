@@ -899,10 +899,19 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_mermaid_labels(mermaid: str) -> str:
+    """Replace ``\\n`` with ``<br/>`` inside square-bracket labels in mermaid diagrams."""
+    def _fix_label(match: re.Match) -> str:
+        content = match.group(1).replace("\\n", "<br/>")
+        return f"[{content}]"
+    return re.sub(r'\[([^\]]+)\]', _fix_label, mermaid)
+
+
 def _normalize_node_graph(ng: dict) -> dict:
     """Normalize analyze_node_graph result into expected shape.
 
-    Handles field name variations and wraps bare mermaid in fences.
+    Handles field name variations, wraps bare mermaid in fences, and
+    sanitizes ``\\n`` to ``<br/>`` inside node labels so mermaid renders.
     """
     if not isinstance(ng, dict):
         return {}
@@ -910,6 +919,8 @@ def _normalize_node_graph(ng: dict) -> dict:
     mermaid = ng.get("mermaid", ng.get("mermaid_code", ng.get("diagram", "")))
     if mermaid and not mermaid.strip().startswith("```"):
         mermaid = f"```mermaid\n{mermaid}\n```"
+    if mermaid:
+        mermaid = _sanitize_mermaid_labels(mermaid)
 
     return {
         "graph_title": ng.get("graph_title", ng.get("title", "Node Graph")),

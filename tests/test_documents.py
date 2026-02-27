@@ -1222,6 +1222,29 @@ class TestNormalizeNodeGraph:
         assert _normalize_node_graph("string") == {}
         assert _normalize_node_graph(None) == {}
 
+    def test_sanitizes_backslash_n(self):
+        """Mermaid labels with \\n should be converted to <br/>."""
+        ng = {
+            "graph_title": "Test Graph",
+            "mermaid": "```mermaid\ngraph LR\n  a[Noise\\nScale: 5] -->|out| b[Mix\\nFac: 0.5]\n```",
+        }
+        result = _normalize_node_graph(ng)
+        mermaid = result["mermaid"]
+        import re
+        bracket_labels = re.findall(r'\[([^\]]+)\]', mermaid)
+        for label in bracket_labels:
+            assert "\\n" not in label, f"Label still has \\n: {label}"
+            if "Scale" in label or "Fac" in label:
+                assert "<br/>" in label, f"Label missing <br/>: {label}"
+
+    def test_preserves_valid_mermaid(self):
+        """Valid mermaid with <br/> should pass through unchanged."""
+        ng = {
+            "mermaid": "```mermaid\ngraph LR\n  a[Noise<br/>Scale: 5] -->|out| b[Mix]\n```",
+        }
+        result = _normalize_node_graph(ng)
+        assert "<br/>" in result["mermaid"]
+
 
 class TestMermaidRendering:
     def test_knowledge_doc_renders_mermaid_inline(self, tmp_path):
