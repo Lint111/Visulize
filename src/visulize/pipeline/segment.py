@@ -147,8 +147,11 @@ def _split_and_downscale_chunk(
         "-loglevel", "error",
         str(chunk_path),
     ]
-    logger.info("Splitting+downscaling chunk %d (%.1f-%.1fs -> %dp)", idx, start, end, downscale_height)
-    tracked_subprocess(cmd, check=True, capture_output=True, timeout=300)
+    duration = end - start
+    # Timeout scales with chunk duration: 1s per 1s of video, minimum 120s
+    encode_timeout = max(120, int(duration))
+    logger.info("Splitting+downscaling chunk %d (%.1f-%.1fs -> %dp, timeout=%ds)", idx, start, end, downscale_height, encode_timeout)
+    tracked_subprocess(cmd, check=True, capture_output=True, timeout=encode_timeout)
     return idx, chunk_path, start
 
 

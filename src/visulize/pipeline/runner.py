@@ -377,15 +377,15 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         )
 
         # Save manifest with all sections that were created
-        # Sort by index since chunks complete out of order
-        all_sections.sort(key=lambda s: s["index"])
+        # Sort by start time (chunks complete out of order) and reassign indices
+        all_sections.sort(key=lambda s: s["start"])
         total_sections = len(all_sections)
         section_models = [
             Section(
-                index=s["index"], start=s["start"], end=s["end"],
+                index=i, start=s["start"], end=s["end"],
                 transcript=s["transcript"], keyframe_paths=s["keyframe_paths"],
             )
-            for s in all_sections
+            for i, s in enumerate(all_sections)
         ]
 
         storage.save_manifest(
