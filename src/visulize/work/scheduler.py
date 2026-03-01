@@ -816,15 +816,19 @@ class Scheduler:
     def _try_spawn_extract_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn extract_operations after extract_knowledge completes.
 
-        Skipped when per-section operations path is active (EXTRACT_SECTION_OPERATIONS
-        tasks exist), since CONSOLIDATE_OPERATIONS replaces the global extraction.
+        Skipped when per-section operations path produced real data
+        (CONSOLIDATE_OPERATIONS will handle it). If section ops exist but
+        accumulated zero operations, fall through to global extraction.
         """
         already_exists = any(t.type == TaskType.EXTRACT_OPERATIONS for t in tasks)
         if already_exists:
             return []
-        # Skip if per-section path is active
-        if any(t.type == TaskType.EXTRACT_SECTION_OPERATIONS for t in tasks):
-            return []
+        # Skip if per-section path has real data
+        section_op_tasks = [t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS]
+        if section_op_tasks:
+            op_idx = self._storage.load_operation_index(job_id)
+            if op_idx and op_idx.to_consolidation_context()["stats"]["unique_ops"] > 0:
+                return []  # Per-section path has real data, skip global
         ek_task = next(
             (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
             None,
@@ -950,7 +954,11 @@ class Scheduler:
         self._storage.save_operation_index(job_id, idx)
 
     def _try_spawn_consolidate_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
-        """Spawn consolidate_operations when ALL section ops + extract_knowledge are done."""
+        """Spawn consolidate_operations when ALL section ops + extract_knowledge are done.
+
+        If all section ops completed but produced zero operations (empty index),
+        skip consolidation and let the global extract_operations path handle it.
+        """
         already_exists = any(t.type == TaskType.CONSOLIDATE_OPERATIONS for t in tasks)
         if already_exists:
             return []
@@ -969,6 +977,11 @@ class Scheduler:
             return []
 
         op_idx = self._storage.load_operation_index(job_id) or OperationIndex()
+
+        # If section ops produced nothing useful, let global fallback handle it
+        if op_idx.to_consolidation_context()["stats"]["unique_ops"] == 0:
+            return []
+
         ek_result = ek_task.result or {}
 
         dep_ids = [t.id for t in section_op_tasks] + [ek_task.id]

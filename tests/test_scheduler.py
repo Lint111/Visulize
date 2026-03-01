@@ -563,6 +563,12 @@ class TestScheduler:
         scheduler.spawn_initial_tasks(job.id, sections)
 
         # Drive all tasks through except EXTRACT_KNOWLEDGE and CONSOLIDATE_OPERATIONS
+        _SECTION_OPS_RESULT = {
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        }
         for _ in range(20):
             tasks = store.load_tasks(job.id)
             pending_or_claimed = [
@@ -575,7 +581,8 @@ class TestScheduler:
             for t in pending_or_claimed:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
-                queue.submit_result(t.id, job.id, result={"data": "x"})
+                result = _SECTION_OPS_RESULT if t.type == TaskType.EXTRACT_SECTION_OPERATIONS else {"data": "x"}
+                queue.submit_result(t.id, job.id, result=result)
 
         tasks = store.load_tasks(job.id)
         ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
@@ -600,6 +607,12 @@ class TestScheduler:
         scheduler.spawn_initial_tasks(job.id, sections)
 
         # Drive all tasks through, skipping EXTRACT_KNOWLEDGE and CONSOLIDATE_OPERATIONS
+        _SECTION_OPS_RESULT = {
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        }
         for _ in range(20):
             tasks = store.load_tasks(job.id)
             pending_or_claimed = [
@@ -612,7 +625,8 @@ class TestScheduler:
             for t in pending_or_claimed:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
-                queue.submit_result(t.id, job.id, result={"data": "x"})
+                result = _SECTION_OPS_RESULT if t.type == TaskType.EXTRACT_SECTION_OPERATIONS else {"data": "x"}
+                queue.submit_result(t.id, job.id, result=result)
 
         # Complete extract_knowledge → spawns consolidate_operations
         tasks = store.load_tasks(job.id)
@@ -1470,6 +1484,83 @@ class TestSectionOperations:
         # Verify operation_clusters is in context
         clusters = co.context.get("operation_clusters", [])
         assert isinstance(clusters, list)
+
+    def test_empty_section_ops_allows_global_extract(self, tmp_path):
+        """When ALL section ops complete with empty results, global extract_operations should fire."""
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+
+        # Complete section ops with EMPTY result (no operations extracted)
+        tasks = store.load_tasks(job.id)
+        sec_op = next(t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op.id, job.id)
+        queue.submit_result(sec_op.id, job.id, result={
+            "section_index": 0,
+            "operations": [],
+            "sequence": {"steps": []},
+        })
+
+        # Drive consolidate_topics → compile_summary → extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+        tasks = store.load_tasks(job.id)
+        cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
+        queue.claim(cs.id, job.id)
+        queue.submit_result(cs.id, job.id, result={"compiled_summary": "S"})
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        new = _submit_and_collect(queue, store, ek.id, job.id, result={
+            "skill": {"skill_name": "T", "steps": []},
+            "abstract": {"core_principles": []},
+        })
+
+        # With empty section ops, should fall back to global EXTRACT_OPERATIONS
+        # (not CONSOLIDATE_OPERATIONS which would be useless with no data)
+        types = {t.type for t in new}
+        assert TaskType.EXTRACT_OPERATIONS in types, \
+            f"Expected EXTRACT_OPERATIONS for empty section ops, got: {types}"
+        assert TaskType.CONSOLIDATE_OPERATIONS not in types, \
+            "CONSOLIDATE_OPERATIONS should not spawn when section ops are empty"
+
+    def test_nonempty_section_ops_spawns_consolidate(self, tmp_path):
+        """When section ops produce real operations, consolidate_operations fires (not global)."""
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+
+        # Complete section ops with REAL operations
+        tasks = store.load_tasks(job.id)
+        sec_op = next(t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op.id, job.id)
+        queue.submit_result(sec_op.id, job.id, result={
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        })
+
+        # Drive consolidate_topics → compile_summary → extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+        tasks = store.load_tasks(job.id)
+        cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
+        queue.claim(cs.id, job.id)
+        queue.submit_result(cs.id, job.id, result={"compiled_summary": "S"})
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        new = _submit_and_collect(queue, store, ek.id, job.id, result={
+            "skill": {"skill_name": "T", "steps": []},
+            "abstract": {"core_principles": []},
+        })
+
+        types = {t.type for t in new}
+        assert TaskType.CONSOLIDATE_OPERATIONS in types
+        assert TaskType.EXTRACT_OPERATIONS not in types
 
 
 class TestTrimSection:

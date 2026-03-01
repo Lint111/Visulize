@@ -349,7 +349,9 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "mapping each domain category to its generic equivalent with a rationale. "
             "Use CONSISTENT abstract category names across all domains: "
             "'entity_management' (not 'entity_manipulation'), 'parameter_configuration' (not "
-            "'parameter_adjustment'), 'mesh_construction' (not 'mesh_topology_editing')."
+            "'parameter_adjustment'), 'mesh_construction' (not 'mesh_topology_editing'). "
+            "COMPLETENESS HEURISTIC: For a video with N sections, expect at least N/3 unique operations. "
+            "If your count is significantly lower, break compound operations into atomic components."
         ),
         "domain": "Software name and version",
         "abstract_categories": [
