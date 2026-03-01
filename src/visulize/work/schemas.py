@@ -150,9 +150,15 @@ RESULT_SCHEMAS: dict[str, dict] = {
         "_prompt": (
             "Combine the visual analysis and transcript summary into a structured annotation. "
             "Extract CONCRETE key_techniques — specific tool operations, settings, or methods taught. "
-            "Provide an analytical section_title (5-8 words) that captures WHAT is taught, not 'The speaker discusses...' "
-            "Do NOT just describe what happens — extract the actionable knowledge. "
-            "key_techniques: use short canonical names (3-6 words each). No verbose descriptions. "
+            "SECTION TITLE: Must be 5-8 words that capture WHAT is taught. "
+            "MUST include the timestamp range in parentheses, e.g. 'Noise Displacement Setup (0:30-1:48)'. "
+            "Do NOT use 'The speaker discusses...' — name the technique directly. "
+            "key_techniques: use short CANONICAL names only (3-6 words each, Title Case). "
+            "Do NOT list synonyms or ad-hoc descriptive variations of the same concept. "
+            "Each technique name should appear ONCE. If the same concept has multiple names, "
+            "pick the most precise canonical form and discard the rest. "
+            "Non-technical content (credits, community promotions, subscribe prompts) should NOT "
+            "be listed as techniques. "
             "ANNOTATIONS: For each keyframe, identify 1-3 regions of interest and produce "
             "annotation entries. Highlight: UI panels being discussed, node graphs, parameter "
             "values, viewport features, or any region the transcript references. Use: "
@@ -183,7 +189,10 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Second paragraph: the key techniques and progression. "
             "- Optional third paragraph: notable workflow tips or production advice. "
             "- No filler. No 'The instructor demonstrates'. Lead with the technique. "
-            "- Be analytical — explain WHY techniques are used, not just THAT they are used."
+            "- Be analytical — explain WHY techniques are used, not just THAT they are used. "
+            "CRITICAL: You MUST write an actual substantive summary. NEVER return placeholder "
+            "text like 'No summary available' or empty strings. If the section data is sparse, "
+            "synthesize from whatever techniques and topics are present."
         ),
         "compiled_summary": "2-3 short paragraphs, 150-250 words total",
     },
@@ -316,13 +325,33 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "For each operation, specify required parameters with types. "
             "Then define 'sequences' — ordered lists of operations that implement "
             "each core skill from the skill tree, with concrete parameter bindings. "
+            "CATEGORY RULES: Choose categories that match the ACTUAL nature of the operation: "
+            "- 'topology_operation': ONLY for operations that change mesh topology (add/remove vertices, edges, faces). "
+            "  Noise evaluation, simulation logic, scalar field operations are NOT topology operations. "
+            "- 'material_shader': ONLY for material/shader creation and editing. "
+            "  In node-graph tools (Blender Geometry Nodes, Houdini VOPs), use 'node_graph' instead. "
+            "- 'simulation_operation': for particle simulation, physics, procedural generation logic. "
+            "- 'field_operation': for scalar/vector field operations (noise sampling, gradient computation). "
+            "- 'node_graph': for visual dataflow graph operations (add node, connect, set parameter). "
+            "BINDING RULES: When a sequence uses the SAME operation ID multiple times, "
+            "you MUST disambiguate bindings with array indexing. Example: if op_006 appears "
+            "3 times in steps, use 'op_006[0].param', 'op_006[1].param', 'op_006[2].param'. "
+            "Each invocation MUST have its own complete set of bindings. "
+            "COMPLETENESS: Every defined operation MUST appear in at least one sequence. "
+            "If an operation is not used by any sequence, either add it to a sequence or remove it. "
+            "Every binding value MUST be a concrete value matching the parameter's declared type "
+            "(number for number params, string for string params). NEVER use descriptive phrases "
+            "like 'arbitrary angle' as binding values — use a representative concrete value instead. "
             "For each operation, ALSO provide an 'abstract' sub-object with a domain-agnostic "
             "name, description, generic category, and generic parameter descriptions. The abstract "
             "should describe what this operation does in terms applicable to ANY tool in the same "
             "class (e.g., 'add_shader_node' in Blender → 'add_node_to_graph' applicable to "
             "Houdini/Unreal/Substance). Similarly, each sequence gets an 'abstract' describing "
             "the workflow pattern independent of the specific tool. Provide 'abstract_categories' "
-            "mapping each domain category to its generic equivalent with a rationale."
+            "mapping each domain category to its generic equivalent with a rationale. "
+            "Use CONSISTENT abstract category names across all domains: "
+            "'entity_management' (not 'entity_manipulation'), 'parameter_configuration' (not "
+            "'parameter_adjustment'), 'mesh_construction' (not 'mesh_topology_editing')."
         ),
         "domain": "Software name and version",
         "abstract_categories": [
@@ -336,6 +365,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "scene_interaction", "object_manipulation", "ui_navigation",
             "property_edit", "mode_switch", "topology_operation",
             "material_shader", "timeline_animation", "file_operation",
+            "simulation_operation", "field_operation", "node_graph",
         ],
         "operations": [
             {
@@ -378,6 +408,183 @@ RESULT_SCHEMAS: dict[str, dict] = {
                 },
             }
         ],
+    },
+    TaskType.EXTRACT_SECTION_OPERATIONS: {
+        "_description": "Extract atomic operations from a single section.",
+        "_prompt": (
+            "Focus ONLY on concrete actions taken in this section. Ignore descriptions, "
+            "knowledge, principles, and narrative. For each action the viewer performs: "
+            "identify the operation name, category, parameters, and order. "
+            "An operation is a discrete UI interaction or tool action. "
+            "Return ONLY operations actually demonstrated — not implied or mentioned. "
+            "Use consistent operation naming: lowercase_with_underscores. "
+            "Each operation needs: id (op_NNN), name, category, parameters with types, "
+            "and a 1-sentence description. Also define the local sequence of operations "
+            "for this section with concrete parameter bindings. "
+            "CONTEXT AWARENESS: Check 'known_operations' in your context — these operations were already "
+            "identified in prior sections. REUSE existing operation names when the action matches. "
+            "Only define truly new operations not covered by existing ones. This ensures consistent "
+            "naming across all sections. "
+            "FILTERING: Do NOT extract meta-operations: undo, redo, viewport navigation (pan/zoom/orbit), "
+            "reference browsing, visual inspection, file save. Only extract domain-specific tool actions."
+        ),
+        "section_index": 0,
+        "operations": [
+            {
+                "id": "op_001",
+                "name": "operation_name",
+                "category": "category",
+                "parameters": {"param": {"type": "string|number|boolean|enum", "required": True}},
+                "description": "What this operation does",
+            }
+        ],
+        "sequence": {
+            "steps": [
+                {"op": "op_001", "bindings": {"param": "value"}, "note": "What this step does"},
+                {"op": "op_002", "bindings": {"param": "value"}, "note": "What this step does"},
+            ],
+        },
+        "domain_hint": "Software or tool used in this section",
+    },
+    TaskType.CONSOLIDATE_OPERATIONS: {
+        "_description": "Merge per-section operations into a unified operations manifest.",
+        "_prompt": (
+            "Merge the per-section operation extractions into a single unified manifest. "
+            "DEDUPLICATION: Many sections will define the same operation (e.g., 'add_node') — "
+            "merge duplicates by matching on name+category, keeping the most complete parameter set. "
+            "Assign final sequential IDs (op_001, op_002, ...). "
+            "SEQUENCES: Build cross-section sequences that implement each skill from the skill tree. "
+            "Map section-local steps to the unified operation IDs. Add parameter bindings. "
+            "ABSTRACTS: For each operation and sequence, add domain-agnostic abstractions. "
+            "Use consistent abstract categories: 'entity_management', 'parameter_configuration', "
+            "'mesh_construction', 'graph_editing', etc. "
+            "FILTERING: Remove meta-operations that are not domain-specific: undo, redo, viewport "
+            "navigation, reference browsing, visual inspection, file save/open. These are UI mechanics, "
+            "not reproducible operations. "
+            "MERGE HINTS: The 'operation_clusters' field groups operations with similar names — use these "
+            "as merge hints. Confirm or reject each cluster. "
+            "BINDING FORMAT: Each step in a sequence MUST be an inline object with its own bindings: "
+            "{'op': 'op_001', 'bindings': {'param': 'value'}, 'note': 'description'}. "
+            "This eliminates ambiguity when the same operation appears multiple times. "
+            "COMPLETENESS: Preserve ALL domain-specific operations, even from low-frequency sections. "
+            "Operations appearing in only 1-2 sections are still valid if they represent real tool actions."
+        ),
+        "domain": "Software name and version",
+        "abstract_categories": [
+            {
+                "domain": "material_shader",
+                "abstract": "graph_editing",
+                "rationale": "Shader node graphs are a specific case of visual dataflow programming",
+            }
+        ],
+        "operation_categories": [
+            "scene_interaction", "object_manipulation", "ui_navigation",
+            "property_edit", "mode_switch", "topology_operation",
+            "material_shader", "timeline_animation", "file_operation",
+            "simulation_operation", "field_operation", "node_graph",
+        ],
+        "operations": [
+            {
+                "id": "op_001",
+                "name": "operation_name",
+                "category": "category_from_list_above",
+                "parameters": {
+                    "param_name": {
+                        "type": "string|number|boolean|enum|object_reference",
+                        "required": True,
+                        "values": ["for enum type only"],
+                        "default": "optional default",
+                    }
+                },
+                "description": "What this operation does",
+                "ui_path": "Menu > Submenu > Action (if applicable)",
+                "abstract": {
+                    "name": "domain_agnostic_operation_name",
+                    "description": "What this does in any tool of this class",
+                    "category": "generic_category",
+                    "parameters": {
+                        "param_name": "generic description of what this parameter controls",
+                    },
+                },
+            }
+        ],
+        "sequences": [
+            {
+                "name": "Sequence name matching a skill tree entry",
+                "skill_ref": "s1",
+                "from_sections": [0, 1],
+                "steps": [
+                    {"op": "op_001", "bindings": {"param_name": "concrete_value"}, "note": "What this step does"},
+                    {"op": "op_002", "bindings": {"param_name": "concrete_value"}, "note": "What this step does"},
+                ],
+                "abstract": {
+                    "name": "Domain-agnostic workflow name",
+                    "description": "What this workflow achieves in any similar tool",
+                    "workflow_pattern": "graph_construction|mesh_modeling|animation_setup|scene_layout|...",
+                },
+            }
+        ],
+    },
+    TaskType.GENERATE_VARIANTS: {
+        "_description": "Generate focused frame variants using visual tools for deeper analysis.",
+        "_prompt": (
+            "Create focused visual variants of the keyframes for this section using the available "
+            "visual tools. The goal is to isolate regions of interest for more detailed analysis. "
+            "TOOLS AVAILABLE: "
+            "- crop_frame(frame_path, x, y, w, h): Crop to a specific region "
+            "- grid_split_frame(frame_path, rows, cols): Split into grid tiles "
+            "- annotate_frame(frame_path, annotations): Draw boxes/arrows/highlights on frame "
+            "- composite_frame(frame_path, operations): Chain multiple operations "
+            "STRATEGY: "
+            "1. Review each keyframe and its annotations from the annotate_section result. "
+            "2. For frames with node graphs or dense UI: use grid_split_frame(2,2) to create "
+            "   4 quadrant tiles for detailed inspection. "
+            "3. For frames with specific annotated regions: use crop_frame to isolate each "
+            "   region of interest (parameter panels, node clusters, viewport details). "
+            "4. For frames showing important values: use annotate_frame to add numbered "
+            "   callouts highlighting key parameters, settings, or UI elements. "
+            "5. Create at least 1 variant per keyframe, up to 4 variants per keyframe. "
+            "Return the list of all generated variant paths with descriptions of what each shows."
+        ),
+        "variants": [
+            {
+                "source_frame": "path to original keyframe",
+                "variant_path": "path to generated variant",
+                "variant_type": "crop|grid_tile|annotated|composite",
+                "description": "What this variant shows / focuses on",
+                "region": {
+                    "x": 0, "y": 0, "w": 100, "h": 100,
+                    "_note": "Only for crop variants — the region extracted",
+                },
+            }
+        ],
+    },
+    TaskType.ANALYZE_VARIANT: {
+        "_description": "Perform focused analysis on a single frame variant.",
+        "_prompt": (
+            "Analyze this single frame variant in detail. This is a cropped, zoomed, or "
+            "annotated view of a larger frame — focus on the SPECIFIC content visible. "
+            "Extract: "
+            "1. All readable text, parameter values, labels, and numbers visible. "
+            "2. UI element identification: what panel/editor/node/tool is shown. "
+            "3. Specific settings and their values (e.g., 'Scale: 0.2', 'Density: 15000'). "
+            "4. Node connections if visible (source → target with socket names). "
+            "5. Any workflow step or technique being demonstrated. "
+            "Be PRECISE — this focused view exists specifically to extract details that "
+            "were too small or dense to read in the full frame. Report exact values."
+        ),
+        "findings": {
+            "readable_text": ["Exact text/values visible in the variant"],
+            "ui_elements": [
+                {
+                    "element_type": "panel|node|parameter|menu|viewport|toolbar",
+                    "name": "Name of the UI element",
+                    "values": {"setting_name": "setting_value"},
+                }
+            ],
+            "techniques_observed": ["Technique visible in this variant"],
+            "detail_notes": "Free-form notes on what this variant reveals",
+        },
     },
     TaskType.CONSOLIDATE_TOPICS: {
         "_description": "Consolidate the auto-matched topic index — merge semantically identical topics the heuristics missed.",
@@ -446,3 +653,51 @@ def validate_result(task_type, result: dict) -> list[str]:
             errors.append(f"Field '{key}' is an empty list — expected content")
 
     return errors
+
+
+def _coerce_timestamp_range(raw):
+    """Coerce a timestamp_range to ``[float, float]``.
+
+    Handles ``"M:SS-M:SS"`` strings that agents sometimes return.
+    Returns the original value if already a valid list.
+    """
+    if isinstance(raw, list) and len(raw) >= 2:
+        try:
+            return [float(raw[0]), float(raw[1])]
+        except (TypeError, ValueError):
+            pass
+    if isinstance(raw, str) and "-" in raw:
+        parts = raw.split("-", 1)
+        try:
+            vals = []
+            for p in parts:
+                p = p.strip()
+                if ":" in p:
+                    pieces = p.split(":")
+                    vals.append(float(pieces[0]) * 60 + float(pieces[1]))
+                else:
+                    vals.append(float(p))
+            if len(vals) >= 2:
+                return vals[:2]
+        except (TypeError, ValueError):
+            pass
+    return raw
+
+
+def normalize_result(result: dict) -> dict:
+    """Best-effort normalization of agent result values.
+
+    Fixes common agent mistakes like returning ``"M:SS-M:SS"`` strings
+    for ``timestamp_range`` fields.  Mutates and returns *result*.
+    """
+    if not isinstance(result, dict):
+        return result
+
+    if "timestamp_range" in result:
+        result["timestamp_range"] = _coerce_timestamp_range(result["timestamp_range"])
+
+    summary = result.get("summary")
+    if isinstance(summary, dict) and "timestamp_range" in summary:
+        summary["timestamp_range"] = _coerce_timestamp_range(summary["timestamp_range"])
+
+    return result

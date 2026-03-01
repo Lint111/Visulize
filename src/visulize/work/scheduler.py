@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import logging
+
 from visulize.storage import Storage
 from visulize.topic_index import TopicIndex
+from visulize.operation_index import OperationIndex
 from visulize.work.queue import WorkQueue
 from visulize.work.models import Task, TaskType, TaskStatus
+
+logger = logging.getLogger("visulize.scheduler")
 
 
 def _apply_frame_selection(section: dict, selected_frames: list[dict]) -> dict:
@@ -78,6 +84,7 @@ class Scheduler:
             TaskType.ANALYZE_FRAMES,
             TaskType.SUMMARIZE_TRANSCRIPT,
             TaskType.ANNOTATE_SECTION,
+            TaskType.ANALYZE_VARIANT,
         ):
             return
         result = completed_task.result
@@ -143,18 +150,38 @@ class Scheduler:
         # Auto-redistribute parent frames when agents don't propagate them
         _redistribute_frames(non_empty, parent_frames)
 
+        # Materialize sub-section directories on disk
+        job_dir = self._storage.get_job_dir(job_id)
+        video_path = self._storage.get_video_path(job_id)
+
         created = []
         for i, sub in enumerate(non_empty):
             section_index = chunk_index * 100 + i
+            sub_frames = sub.get("frame_paths", [])
+            ts_range = sub.get("timestamp_range", [])
+
+            # Try to materialize physical sub-section directory
+            try:
+                from visulize.pipeline.materialize import materialize_subsection
+                mat = materialize_subsection(
+                    job_dir, chunk_index, i, sub_frames, ts_range, video_path,
+                )
+                sub_frames = mat["frame_paths"]
+            except Exception as exc:
+                logger.warning(
+                    "Materialization failed for chunk %d sub %d, using parent frames: %s",
+                    chunk_index, i, exc,
+                )
+
             t_analyze = self._queue.create_task(
                 job_id, TaskType.ANALYZE_FRAMES,
                 section_index=section_index,
                 depends_on=[refine_task.id],
                 context={
-                    "frame_paths": sub.get("frame_paths", []),
+                    "frame_paths": sub_frames,
                     "transcript": sub.get("transcript", ""),
                     "section_index": section_index,
-                    "timestamp_range": sub.get("timestamp_range", []),
+                    "timestamp_range": ts_range,
                 },
             )
             t_summarize = self._queue.create_task(
@@ -164,11 +191,55 @@ class Scheduler:
                 context={
                     "transcript": sub.get("transcript", ""),
                     "section_index": section_index,
-                    "timestamp_range": sub.get("timestamp_range", []),
+                    "timestamp_range": ts_range,
                 },
             )
             created.extend([t_analyze, t_summarize])
+
+        # Update manifest immediately so it reflects the refined section
+        # structure even if the job is interrupted before compile stage.
+        if created:
+            self._update_manifest_after_refine(job_id, non_empty, chunk_index)
+
         return created
+
+    def _update_manifest_after_refine(
+        self, job_id: str, sub_sections: list[dict], chunk_index: int
+    ) -> None:
+        """Patch manifest.json to include sub-sections from a refined chunk."""
+        manifest = self._storage.load_manifest(job_id)
+        if manifest is None:
+            return
+
+        existing = manifest.get("sections", [])
+        job_dir = self._storage.get_job_dir(job_id)
+
+        for i, sub in enumerate(sub_sections):
+            section_index = chunk_index * 100 + i
+            frame_paths = sub.get("frame_paths", [])
+            entry = {
+                "section_index": section_index,
+                "keyframe_paths": [
+                    self._storage._make_relative(p, job_dir) for p in frame_paths
+                ],
+                "timestamp_range": sub.get("timestamp_range", []),
+                "transcript_preview": (sub.get("transcript", "") or "")[:200],
+            }
+            # Replace existing entry for this section_index, or append
+            replaced = False
+            for j, sec in enumerate(existing):
+                if sec.get("section_index") == section_index:
+                    existing[j] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                existing.append(entry)
+
+        manifest["sections"] = sorted(existing, key=lambda s: s.get("section_index", 0))
+        self._storage._atomic_write(
+            job_dir / "manifest.json",
+            json.dumps(manifest, indent=2),
+        )
 
     def evaluate(self, job_id: str, completed_task: Task) -> list[Task]:
         """Check if completing this task unblocks new downstream tasks."""
@@ -185,13 +256,26 @@ class Scheduler:
             if fresh.type == TaskType.ANALYZE_FRAMES:
                 spawned.extend(self._try_spawn_node_graph_analysis(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
+            spawned.extend(self._try_spawn_generate_variants(job_id, tasks, fresh))
+            spawned.extend(self._try_spawn_extract_section_operations(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_compile(job_id, tasks))
+        elif fresh.type == TaskType.GENERATE_VARIANTS:
+            spawned.extend(self._try_spawn_analyze_variants(job_id, tasks, fresh))
+        elif fresh.type == TaskType.ANALYZE_VARIANT:
+            # Variant analyses feed into topic index; compile gate handles the rest
+            pass
         elif fresh.type == TaskType.CONSOLIDATE_TOPICS:
             spawned.extend(self._try_spawn_compile_from_consolidation(job_id, tasks))
         elif fresh.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract_knowledge(job_id, tasks))
+        elif fresh.type == TaskType.EXTRACT_SECTION_OPERATIONS:
+            self._update_operation_index(job_id, fresh)
+            spawned.extend(self._try_spawn_consolidate_operations(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_KNOWLEDGE:
             spawned.extend(self._try_spawn_extract_operations(job_id, tasks))
+            spawned.extend(self._try_spawn_consolidate_operations(job_id, tasks))
+        elif fresh.type == TaskType.CONSOLIDATE_OPERATIONS:
+            spawned.extend(self._try_spawn_compile_documents_from_consolidated_ops(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_OPERATIONS:
             spawned.extend(self._try_spawn_compile_documents_from_operations(job_id, tasks))
         # Legacy paths for old work_logs
@@ -323,6 +407,66 @@ class Scheduler:
             },
         )
         return [task]
+
+    def _try_spawn_generate_variants(
+        self, job_id: str, tasks: list[Task], completed_annotate: Task
+    ) -> list[Task]:
+        """Spawn generate_variants for a section after annotate_section completes."""
+        section_index = completed_annotate.section_index
+        already_exists = any(
+            t.type == TaskType.GENERATE_VARIANTS
+            and t.section_index == section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        frame_paths = completed_annotate.context.get("frame_paths", [])
+        if not frame_paths:
+            return []
+
+        annotations = completed_annotate.result or {}
+        task = self._queue.create_task(
+            job_id, TaskType.GENERATE_VARIANTS,
+            section_index=section_index,
+            depends_on=[completed_annotate.id],
+            context={
+                "frame_paths": frame_paths,
+                "annotations": annotations,
+                "section_index": section_index,
+            },
+        )
+        return [task]
+
+    def _try_spawn_analyze_variants(
+        self, job_id: str, tasks: list[Task], completed_gen: Task
+    ) -> list[Task]:
+        """Spawn one analyze_variant per variant from generate_variants result."""
+        result = completed_gen.result or {}
+        variants = result.get("variants", [])
+        if not variants:
+            return []
+
+        created = []
+        for i, variant in enumerate(variants):
+            variant_path = variant.get("variant_path", "")
+            if not variant_path:
+                continue
+            task = self._queue.create_task(
+                job_id, TaskType.ANALYZE_VARIANT,
+                section_index=completed_gen.section_index,
+                depends_on=[completed_gen.id],
+                context={
+                    "variant_path": variant_path,
+                    "variant_type": variant.get("variant_type", ""),
+                    "source_frame": variant.get("source_frame", ""),
+                    "description": variant.get("description", ""),
+                    "section_index": completed_gen.section_index,
+                    "variant_index": i,
+                },
+            )
+            created.append(task)
+        return created
 
     def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn consolidate_topics after ALL annotate_section tasks complete."""
@@ -504,9 +648,16 @@ class Scheduler:
         return [task]
 
     def _try_spawn_extract_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
-        """Spawn extract_operations after extract_knowledge completes."""
+        """Spawn extract_operations after extract_knowledge completes.
+
+        Skipped when per-section operations path is active (EXTRACT_SECTION_OPERATIONS
+        tasks exist), since CONSOLIDATE_OPERATIONS replaces the global extraction.
+        """
         already_exists = any(t.type == TaskType.EXTRACT_OPERATIONS for t in tasks)
         if already_exists:
+            return []
+        # Skip if per-section path is active
+        if any(t.type == TaskType.EXTRACT_SECTION_OPERATIONS for t in tasks):
             return []
         ek_task = next(
             (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
@@ -585,6 +736,137 @@ class Scheduler:
                 "abstract": ek_result.get("abstract", {}),
                 "skill": ek_result.get("skill", {}),
                 "operations": eo_task.result or {},
+                "summary": compile_task.result if compile_task else {},
+                "sections": sections_data,
+                "video_meta": manifest.get("video_meta", {}),
+            },
+        )
+        return [task]
+
+    def _try_spawn_extract_section_operations(
+        self, job_id: str, tasks: list[Task], completed_annotate: Task
+    ) -> list[Task]:
+        """Spawn extract_section_operations for a section after annotate_section completes."""
+        section_index = completed_annotate.section_index
+        already_exists = any(
+            t.type == TaskType.EXTRACT_SECTION_OPERATIONS
+            and t.section_index == section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        frame_paths = completed_annotate.context.get("frame_paths", [])
+        op_idx = self._storage.load_operation_index(job_id)
+        known_operations = op_idx.to_compact_list() if op_idx else []
+        task = self._queue.create_task(
+            job_id, TaskType.EXTRACT_SECTION_OPERATIONS,
+            section_index=section_index,
+            depends_on=[completed_annotate.id],
+            context={
+                "frame_paths": frame_paths,
+                "analysis": completed_annotate.context.get("analysis"),
+                "summary": completed_annotate.context.get("summary"),
+                "annotations": completed_annotate.result,
+                "section_index": section_index,
+                "known_operations": known_operations,
+            },
+        )
+        return [task]
+
+    def _update_operation_index(self, job_id: str, completed_task: Task) -> None:
+        """Accumulate operations from a completed EXTRACT_SECTION_OPERATIONS task."""
+        result = completed_task.result
+        if not result:
+            return
+        idx = self._storage.load_operation_index(job_id) or OperationIndex()
+        idx.add_section_result(
+            completed_task.section_index or 0,
+            result,
+        )
+        self._storage.save_operation_index(job_id, idx)
+
+    def _try_spawn_consolidate_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn consolidate_operations when ALL section ops + extract_knowledge are done."""
+        already_exists = any(t.type == TaskType.CONSOLIDATE_OPERATIONS for t in tasks)
+        if already_exists:
+            return []
+
+        section_op_tasks = [t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS]
+        if not section_op_tasks:
+            return []
+        if not all(t.status == TaskStatus.COMPLETED for t in section_op_tasks):
+            return []
+
+        ek_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not ek_task:
+            return []
+
+        op_idx = self._storage.load_operation_index(job_id) or OperationIndex()
+        ek_result = ek_task.result or {}
+
+        dep_ids = [t.id for t in section_op_tasks] + [ek_task.id]
+        task = self._queue.create_task(
+            job_id, TaskType.CONSOLIDATE_OPERATIONS,
+            depends_on=dep_ids,
+            context={
+                **op_idx.to_consolidation_context(),
+                "operation_clusters": op_idx.pre_cluster(),
+                "skill": ek_result.get("skill", {}),
+                "abstract": ek_result.get("abstract", {}),
+            },
+        )
+        return [task]
+
+    def _try_spawn_compile_documents_from_consolidated_ops(
+        self, job_id: str, tasks: list[Task]
+    ) -> list[Task]:
+        """Spawn compile_documents after consolidate_operations completes."""
+        already_exists = any(t.type == TaskType.COMPILE_DOCUMENTS for t in tasks)
+        if already_exists:
+            return []
+        co_task = next(
+            (t for t in tasks if t.type == TaskType.CONSOLIDATE_OPERATIONS and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        if not co_task:
+            return []
+
+        compile_task = next(
+            (t for t in tasks if t.type == TaskType.COMPILE_SUMMARY and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        ek_task = next(
+            (t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE and t.status == TaskStatus.COMPLETED),
+            None,
+        )
+        ek_result = ek_task.result or {} if ek_task else {}
+
+        annotate_tasks = sorted(
+            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
+            key=lambda t: t.section_index or 0,
+        )
+        sections_data = []
+        for at in annotate_tasks:
+            sections_data.append({
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+                "annotations": at.result,
+            })
+
+        manifest = self._storage.load_manifest(job_id) or {}
+        task = self._queue.create_task(
+            job_id, TaskType.COMPILE_DOCUMENTS,
+            depends_on=[co_task.id],
+            context={
+                "abstract": ek_result.get("abstract", {}),
+                "skill": ek_result.get("skill", {}),
+                "operations": co_task.result or {},
                 "summary": compile_task.result if compile_task else {},
                 "sections": sections_data,
                 "video_meta": manifest.get("video_meta", {}),

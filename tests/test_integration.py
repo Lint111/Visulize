@@ -88,11 +88,37 @@ class TestEndToEnd:
         annotate = [t for t in tasks2 if t["type"] == "annotate_section"][0]
         _handle_claim_task(annotate["id"], job.id, store)
         r2 = _handle_submit_result(annotate["id"], job.id, {"annotations": []}, store)
-        # All annotate tasks done => consolidate_topics should spawn
-        assert len(r2["spawned_tasks"]) == 1
+        # All annotate tasks done => consolidate_topics + generate_variants should spawn
+        spawned_types = set()
+        for tid in r2["spawned_tasks"]:
+            all_tasks = _handle_poll_work(job.id, 10, store)["tasks"]
+            for t in all_tasks:
+                if t["id"] == tid:
+                    spawned_types.add(t["type"])
+        assert "consolidate_topics" in spawned_types
 
-        # 5b. Complete consolidate_topics
-        tasks2b = _handle_poll_work(job.id, 10, store)["tasks"]
+        # 5b. Complete consolidate_topics, generate_variants, and extract_section_operations
+        tasks2b = _handle_poll_work(job.id, 20, store)["tasks"]
+        # Complete generate_variants first if it exists
+        gen_var = [t for t in tasks2b if t["type"] == "generate_variants"]
+        for gv in gen_var:
+            _handle_claim_task(gv["id"], job.id, store)
+            _handle_submit_result(gv["id"], job.id, {"variants": []}, store)
+        # Complete extract_section_operations
+        tasks2b = _handle_poll_work(job.id, 20, store)["tasks"]
+        sec_ops = [t for t in tasks2b if t["type"] == "extract_section_operations"]
+        for so in sec_ops:
+            _handle_claim_task(so["id"], job.id, store)
+            _handle_submit_result(so["id"], job.id, {
+                "section_index": 0,
+                "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                                "parameters": {}, "description": "Add a node"}],
+                "sequence": {"steps": [
+                    {"op": "op_001", "bindings": {"type": "noise"}, "note": "Add noise node"},
+                ]},
+            }, store)
+        # Complete consolidate_topics
+        tasks2b = _handle_poll_work(job.id, 20, store)["tasks"]
         consolidate = [t for t in tasks2b if t["type"] == "consolidate_topics"][0]
         _handle_claim_task(consolidate["id"], job.id, store)
         r2b = _handle_submit_result(
@@ -121,21 +147,23 @@ class TestEndToEnd:
                 "abstract": {"core_principles": [], "design_patterns": [], "optimization_strategies": []},
             }, store
         )
-        # extract_knowledge done => extract_operations should spawn
+        # extract_knowledge done => consolidate_operations should spawn (section ops already done)
         assert len(r4["spawned_tasks"]) == 1
+        tasks4_all = _handle_poll_work(job.id, 20, store)["tasks"]
+        assert any(t["type"] == "consolidate_operations" for t in tasks4_all)
 
-        # 7b. Complete extract_operations
-        tasks4b = _handle_poll_work(job.id, 10, store)["tasks"]
-        extract_ops = [t for t in tasks4b if t["type"] == "extract_operations"][0]
-        _handle_claim_task(extract_ops["id"], job.id, store)
+        # 7b. Complete consolidate_operations
+        co_task = [t for t in tasks4_all if t["type"] == "consolidate_operations"][0]
+        _handle_claim_task(co_task["id"], job.id, store)
         r4b = _handle_submit_result(
-            extract_ops["id"], job.id, {
+            co_task["id"], job.id, {
                 "domain": "Test",
-                "operations": [],
+                "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                                "parameters": {}, "description": "Add a node"}],
                 "sequences": [],
             }, store
         )
-        # extract_operations done => compile_documents should spawn
+        # consolidate_operations done => compile_documents should spawn
         assert len(r4b["spawned_tasks"]) == 1
 
         # 8. Complete compile_documents
@@ -154,8 +182,10 @@ class TestEndToEnd:
         # 10. All tasks should be completed
         all_tasks = store.load_tasks(job.id)
         assert all(t.status == TaskStatus.COMPLETED for t in all_tasks)
-        # analyze + summarize + annotate + consolidate_topics + compile + extract_knowledge + extract_operations + compile_documents = 8
-        assert len(all_tasks) == 8
+        # analyze + summarize + annotate + generate_variants + extract_section_operations
+        # + consolidate_topics + compile_summary + extract_knowledge
+        # + consolidate_operations + compile_documents = 10
+        assert len(all_tasks) == 10
 
 
 class TestStreamingPipeline:

@@ -86,6 +86,46 @@ class Storage:
             logger.warning("Failed to read ref transcript %s: %s", path, exc)
             return None
 
+    # --- Video resolution ---
+
+    def get_video_path(self, job_id: str) -> Path | None:
+        """Resolve the video file for a job.
+
+        Tries three strategies in order:
+        1. YouTube: extract video_id from job source → get_ref_video_path
+        2. Local file: check if job.source is an existing .mp4
+        3. Job directory: scan for .mp4 files in the job dir
+        """
+        job = self.load_job(job_id)
+        if job is None:
+            return None
+
+        source = job.source or ""
+
+        # Strategy 1: YouTube / URL — look in ref_assets
+        if source.startswith("http"):
+            from visulize.pipeline.acquire import extract_video_id
+            video_id = extract_video_id(source)
+            if video_id is not None:
+                path = self.get_ref_video_path(video_id)
+                if path is not None:
+                    return path
+
+        # Strategy 2: Local file path
+        if not source.startswith("http"):
+            local = Path(source)
+            if local.exists() and local.suffix == ".mp4":
+                return local
+
+        # Strategy 3: Scan job directory for .mp4 files
+        job_dir = self._resolve_job_dir(job_id)
+        if job_dir is not None:
+            for mp4 in job_dir.glob("*.mp4"):
+                if "_lowres" not in mp4.stem:
+                    return mp4
+
+        return None
+
     # --- Atomic write helper ---
 
     def _atomic_write(self, path: Path, content: str) -> None:
@@ -298,6 +338,29 @@ class Storage:
             return None
         try:
             return TopicIndex.from_dict(json.loads(path.read_text()))
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
+
+    # --- Operation Index ---
+
+    def save_operation_index(self, job_id: str, index) -> None:
+        from visulize.operation_index import OperationIndex
+        job_dir = self.get_job_dir(job_id)
+        self._atomic_write(
+            job_dir / "operation_index.json", json.dumps(index.to_dict(), indent=2)
+        )
+
+    def load_operation_index(self, job_id: str):
+        from visulize.operation_index import OperationIndex
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "operation_index.json"
+        if not path.exists():
+            return None
+        try:
+            return OperationIndex.from_dict(json.loads(path.read_text()))
         except (json.JSONDecodeError, FileNotFoundError) as exc:
             logger.warning("Failed to read %s: %s", path, exc)
             return None

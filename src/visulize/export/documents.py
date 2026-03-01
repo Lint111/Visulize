@@ -396,16 +396,62 @@ def _truncate_sentences(text: str, max_sentences: int = 2) -> str:
     return truncated
 
 
-def _format_timestamp(seconds: float) -> str:
-    """Format seconds as M:SS."""
-    m, s = divmod(int(seconds), 60)
+def _format_timestamp(seconds) -> str:
+    """Format seconds as M:SS.
+
+    Accepts int, float, or numeric string.  Returns ``""`` for
+    values that cannot be converted.
+    """
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return ""
+    m, s = divmod(total, 60)
     return f"{m}:{s:02d}"
 
 
+def _normalize_timestamp_range(raw) -> list[float]:
+    """Coerce *raw* into ``[start, end]`` floats.
+
+    Handles:
+    - ``[5.3, 66.6]``  → pass-through
+    - ``"1:30-3:45"``  → ``[90.0, 225.0]``
+    - ``"90-225"``     → ``[90.0, 225.0]``
+    - anything else    → ``[]``
+    """
+    if isinstance(raw, list) and len(raw) >= 2:
+        try:
+            return [float(raw[0]), float(raw[1])]
+        except (TypeError, ValueError):
+            pass
+    if isinstance(raw, str) and "-" in raw:
+        parts = raw.split("-", 1)
+        try:
+            return [_parse_ts_part(parts[0].strip()), _parse_ts_part(parts[1].strip())]
+        except (TypeError, ValueError):
+            pass
+    return []
+
+
+def _parse_ts_part(s: str) -> float:
+    """Parse ``"M:SS"`` or ``"seconds"`` into float seconds."""
+    if ":" in s:
+        pieces = s.split(":")
+        return float(pieces[0]) * 60 + float(pieces[1])
+    return float(s)
+
+
 def _timestamp_label(section: dict) -> str:
-    """Build a timestamp range string like '3:00–5:10'."""
+    """Build a timestamp range string like '3:00–5:10'.
+
+    Tries the summary's timestamp_range first, then falls back to the
+    section-level timestamp_range (which comes from the task context and
+    is always a ``[float, float]`` list).
+    """
     sec_summary = _unwrap_summary(section)
-    ts = sec_summary.get("timestamp_range", [])
+    ts = _normalize_timestamp_range(sec_summary.get("timestamp_range"))
+    if not ts:
+        ts = _normalize_timestamp_range(section.get("timestamp_range"))
     if len(ts) >= 2:
         return f"{_format_timestamp(ts[0])}–{_format_timestamp(ts[1])}"
     return ""
@@ -718,7 +764,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                 lines.append("")
             # Legacy: parameters dict
             params = p.get("parameters", {})
-            if params:
+            if params and isinstance(params, dict):
                 lines.append("**Parameters:**")
                 lines.append("")
                 for pk, pv in params.items():
@@ -816,21 +862,14 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             if frames:
                 lines.append("")
 
-            # Inline mermaid diagram if available for this section
+            # Reference node graph diagram if available (full diagram in appendix)
             node_graphs = context.get("node_graphs", {})
             ng_data = node_graphs.get(idx)
             if ng_data:
                 ng = _normalize_node_graph(ng_data)
                 graph_title = ng["graph_title"]
-                mermaid_code = ng["mermaid"]
-                flow_desc = ng["data_flow_description"]
-                if mermaid_code:
-                    lines.append(f"**Node Graph: {graph_title}**")
-                    lines.append("")
-                    if flow_desc:
-                        lines.append(f"*{flow_desc}*")
-                        lines.append("")
-                    lines.append(mermaid_code)
+                if ng["mermaid"]:
+                    lines.append(f"*See [Node Graph: {graph_title}](#node-graph-diagrams) below.*")
                     lines.append("")
 
     # -- Collected Node Graph Diagrams -----------------------------------
@@ -872,6 +911,8 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     label = node.get("label", node.get("id", "?"))
                     ntype = node.get("type", "")
                     params = node.get("parameters", {})
+                    if not isinstance(params, dict):
+                        params = {}
                     param_str = ", ".join(f"{k}={v}" for k, v in params.items()) if params else ""
                     entry = f"- **{label}** ({ntype})"
                     if param_str:
@@ -955,6 +996,8 @@ def _extract_skill_parameters(context: dict) -> dict[str, list[str]]:
         if not skill_ref:
             continue
         bindings = seq.get("bindings", {})
+        if not isinstance(bindings, dict):
+            bindings = {}
         params: list[str] = []
         for binding_key, value in bindings.items():
             # binding_key format: "op_001.param_name"
@@ -1055,6 +1098,8 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     if core_skills or opt_skills:
         lines.append("## Skill Breakdown")
         lines.append("")
+        emitted_params: set[str] = set()  # track params already shown
+        first_skill_with_params: str | None = None
         for s in core_skills:
             sid = s.get("id", "")
             sname = s.get("name", "Unnamed")
@@ -1074,14 +1119,22 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 for t in techniques:
                     lines.append(f"- {t}")
                 lines.append("")
-            # Inject concrete parameter values from operations bindings
+            # Inject concrete parameter values, deduplicating across skills
             params = skill_params.get(sid, [])
             if params:
-                lines.append("**Parameters:**")
-                lines.append("")
-                for p in params:
-                    lines.append(f"- `{p}`")
-                lines.append("")
+                novel = [p for p in params if p not in emitted_params]
+                if novel:
+                    lines.append("**Parameters:**")
+                    lines.append("")
+                    for p in novel:
+                        lines.append(f"- `{p}`")
+                        emitted_params.add(p)
+                    if first_skill_with_params is None:
+                        first_skill_with_params = sid
+                    lines.append("")
+                elif first_skill_with_params:
+                    lines.append(f"*Parameters: same as {first_skill_with_params}*")
+                    lines.append("")
             if sec_refs:
                 ref_strs = [idx_to_title.get(r, f"Section {r}") for r in sec_refs]
                 lines.append(f"*See: {', '.join(ref_strs)}*")

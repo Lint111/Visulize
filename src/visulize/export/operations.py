@@ -26,20 +26,136 @@ def compile_operations(context: dict, output_dir: Path) -> Path:
     domain = context.get("domain", "")
     categories = context.get("operation_categories", [])
 
-    # Build lookup set for validation
-    op_ids = {op.get("id") for op in operations if isinstance(op, dict)}
+    # Build lookup maps for validation
+    op_by_id = {op["id"]: op for op in operations if isinstance(op, dict) and "id" in op}
+    op_ids = set(op_by_id.keys())
 
-    # Validate operation references in sequences
+    # Track which operations are actually referenced
+    referenced_ops: set[str] = set()
+
+    # Validate operation references in sequences + binding types
     for seq in sequences:
         if not isinstance(seq, dict):
             continue
         for step in seq.get("steps", []):
-            if step not in op_ids:
+            # Handle both formats: inline dict {"op": "op_001", ...} and legacy string "op_001"
+            step_id = step.get("op") if isinstance(step, dict) else step
+            if step_id not in op_ids:
                 logger.warning(
                     "Sequence %r references unknown operation %r",
                     seq.get("name", "?"),
-                    step,
+                    step_id,
                 )
+            else:
+                referenced_ops.add(step_id)
+
+            # Validate inline bindings against parameter types
+            if isinstance(step, dict):
+                step_bindings = step.get("bindings", {})
+                if isinstance(step_bindings, dict):
+                    op = op_by_id.get(step_id, {})
+                    params = op.get("parameters", {})
+                    if isinstance(params, dict):
+                        for param_name, value in step_bindings.items():
+                            param_def = params.get(param_name, {})
+                            if isinstance(param_def, dict):
+                                ptype = param_def.get("type", "")
+                                if ptype == "number" and isinstance(value, str):
+                                    try:
+                                        float(value)
+                                    except ValueError:
+                                        logger.warning(
+                                            "Sequence %r step %r binding %r has string value %r but parameter type is 'number'",
+                                            seq.get("name", "?"),
+                                            step_id,
+                                            param_name,
+                                            value,
+                                        )
+
+        # Validate legacy flat binding values against parameter types
+        bindings = seq.get("bindings", {})
+        if not isinstance(bindings, dict):
+            continue
+        for binding_key, value in bindings.items():
+            # binding_key format: "op_001.param_name" or "op_001[0].param_name"
+            parts = binding_key.split(".", 1)
+            if len(parts) != 2:
+                continue
+            op_ref = parts[0].split("[")[0]  # strip array index
+            param_name = parts[1]
+            op = op_by_id.get(op_ref, {})
+            params = op.get("parameters", {})
+            if not isinstance(params, dict):
+                continue
+            param_def = params.get(param_name, {})
+            if not isinstance(param_def, dict):
+                continue
+            ptype = param_def.get("type", "")
+            if ptype == "number" and isinstance(value, str):
+                try:
+                    float(value)
+                except ValueError:
+                    logger.warning(
+                        "Sequence %r binding %r has string value %r but parameter type is 'number'",
+                        seq.get("name", "?"),
+                        binding_key,
+                        value,
+                    )
+
+    # Validate that all required parameters have bindings in each sequence
+    for seq in sequences:
+        if not isinstance(seq, dict):
+            continue
+
+        # Collect bound params from both inline (per-step) and legacy (flat) formats
+        bound_params: dict[str, set[str]] = {}
+
+        # Inline format: each step carries its own bindings
+        for step in seq.get("steps", []):
+            if isinstance(step, dict):
+                step_id = step.get("op", "")
+                step_bindings = step.get("bindings", {})
+                if isinstance(step_bindings, dict):
+                    bound_params.setdefault(step_id, set()).update(step_bindings.keys())
+
+        # Legacy flat format: "op_001.param_name" keys
+        bindings = seq.get("bindings", {})
+        if isinstance(bindings, dict):
+            for binding_key in bindings:
+                parts = binding_key.split(".", 1)
+                if len(parts) != 2:
+                    continue
+                op_ref = parts[0].split("[")[0]
+                bound_params.setdefault(op_ref, set()).add(parts[1])
+
+        for step in seq.get("steps", []):
+            step_id = step.get("op") if isinstance(step, dict) else step
+            op = op_by_id.get(step_id)
+            if op is None:
+                continue
+            params = op.get("parameters", {})
+            if not isinstance(params, dict):
+                continue
+            for param_name, param_def in params.items():
+                if not isinstance(param_def, dict):
+                    continue
+                if param_def.get("required") and param_name not in bound_params.get(step_id, set()):
+                    logger.warning(
+                        "Sequence %r step %r missing required binding for parameter %r",
+                        seq.get("name", "?"),
+                        step_id,
+                        param_name,
+                    )
+
+    # Warn about dead operations (defined but never referenced)
+    dead_ops = op_ids - referenced_ops
+    for dead_id in sorted(dead_ops):
+        op_name = op_by_id[dead_id].get("name", dead_id)
+        logger.warning(
+            "Operation %r (%s) is defined but not referenced by any sequence",
+            dead_id,
+            op_name,
+        )
 
     abstract_categories = context.get("abstract_categories", [])
 

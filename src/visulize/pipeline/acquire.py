@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import logging
@@ -12,6 +13,18 @@ from pathlib import Path
 from visulize.process_registry import tracked_subprocess
 
 logger = logging.getLogger("visulize.acquire")
+
+# YouTube auth: set YTDLP_COOKIES to a Netscape cookie file path
+_COOKIES_PATH = os.environ.get("YTDLP_COOKIES", "")
+
+
+def _ytdlp_auth_args() -> list[str]:
+    """Return yt-dlp flags for YouTube authentication (cookies, JS runtime)."""
+    args: list[str] = []
+    if _COOKIES_PATH and Path(_COOKIES_PATH).is_file():
+        args += ["--cookies", _COOKIES_PATH]
+    args += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
+    return args
 
 
 def extract_video_id(source: str) -> str | None:
@@ -41,6 +54,7 @@ def download_video(source: str, output_dir: Path) -> dict:
     if is_url:
         cmd = [
             "yt-dlp",
+            *_ytdlp_auth_args(),
             "--format", "bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b",
             "--write-subs", "--write-auto-subs", "--sub-lang", "en",
             "--write-info-json", "--write-thumbnail",
@@ -75,6 +89,7 @@ def download_lowres(source: str, output_dir: Path) -> dict:
 
     cmd = [
         "yt-dlp",
+        *_ytdlp_auth_args(),
         "--format", "worst[ext=mp4]/worst",
         "--write-info-json",
         "--merge-output-format", "mp4",

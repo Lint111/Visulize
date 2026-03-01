@@ -8,6 +8,14 @@ from visulize.work.models import Job, TaskType, TaskStatus, Section
 from visulize.storage import Storage
 
 
+def _submit_and_collect(queue, store, task_id, job_id, result):
+    """Submit result (auto-cascade fires) and return newly spawned tasks."""
+    before_ids = {t.id for t in store.load_tasks(job_id)}
+    queue.submit_result(task_id, job_id, result=result)
+    after = store.load_tasks(job_id)
+    return [t for t in after if t.id not in before_ids]
+
+
 class TestScheduler:
     def _drive_consolidation(self, store, job, queue, scheduler):
         """Complete the consolidate_topics task if present."""
@@ -21,7 +29,6 @@ class TestScheduler:
         queue.submit_result(ct.id, job.id, result={
             "consolidated_index": {}, "merge_log": [],
         })
-        scheduler.evaluate(job.id, ct)
 
     def _setup(self, tmp_path, *, with_manifest=False):
         store = Storage(data_dir=tmp_path / "data")
@@ -32,6 +39,7 @@ class TestScheduler:
             store.save_manifest(job.id, sections, {"title": "Test"})
         queue = WorkQueue(store)
         scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
         return store, job, queue, scheduler
 
     def test_spawn_initial_tasks(self, tmp_path):
@@ -55,14 +63,11 @@ class TestScheduler:
 
         queue.claim(analyze.id, job.id)
         queue.submit_result(analyze.id, job.id, result={"analysis": "stuff"})
-        new1 = scheduler.evaluate(job.id, analyze)
-        assert len(new1) == 0
 
         queue.claim(summarize.id, job.id)
-        queue.submit_result(summarize.id, job.id, result={"summary": "things"})
-        new2 = scheduler.evaluate(job.id, summarize)
-        assert len(new2) == 1
-        assert new2[0].type == TaskType.ANNOTATE_SECTION
+        new = _submit_and_collect(queue, store, summarize.id, job.id, result={"summary": "things"})
+        assert len(new) == 1
+        assert new[0].type == TaskType.ANNOTATE_SECTION
 
     def test_completing_all_annotate_spawns_compile(self, tmp_path):
         store, job, queue, scheduler = self._setup(tmp_path)
@@ -73,13 +78,11 @@ class TestScheduler:
         for t in tasks:
             queue.claim(t.id, job.id)
             queue.submit_result(t.id, job.id, result={"data": "x"})
-            scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         annotate = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION][0]
         queue.claim(annotate.id, job.id)
-        queue.submit_result(annotate.id, job.id, result={"annotations": []})
-        new = scheduler.evaluate(job.id, annotate)
+        new = _submit_and_collect(queue, store, annotate.id, job.id, result={"annotations": []})
         # Annotate completion now spawns CONSOLIDATE_TOPICS first
         assert any(t.type == TaskType.CONSOLIDATE_TOPICS for t in new)
 
@@ -98,13 +101,11 @@ class TestScheduler:
         for t in tasks:
             queue.claim(t.id, job.id)
             queue.submit_result(t.id, job.id, result={"data": "x"})
-            scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         annotate = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION][0]
         queue.claim(annotate.id, job.id)
         queue.submit_result(annotate.id, job.id, result={"section_title": "Intro"})
-        scheduler.evaluate(job.id, annotate)
 
         manifest = store.load_manifest(job.id)
         assert len(manifest["sections"]) == 1
@@ -129,7 +130,6 @@ class TestScheduler:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         types = {t.type for t in tasks}
@@ -155,8 +155,7 @@ class TestScheduler:
             context={"summary": compile_task.result},
         )
         queue.claim(extract.id, job.id)
-        queue.submit_result(extract.id, job.id, result={"skill_name": "Test Skill", "steps": []})
-        new = scheduler.evaluate(job.id, extract)
+        new = _submit_and_collect(queue, store, extract.id, job.id, result={"skill_name": "Test Skill", "steps": []})
 
         assert len(new) == 1
         assert new[0].type == TaskType.ABSTRACT_KNOWLEDGE
@@ -187,7 +186,6 @@ class TestScheduler:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
         # The new cascade spawned extract_knowledge. Manually create a legacy
         # extract_skill task to test the legacy abstract_knowledge path.
@@ -199,8 +197,7 @@ class TestScheduler:
             context={"summary": compile_task.result},
         )
         queue.claim(extract.id, job.id)
-        queue.submit_result(extract.id, job.id, result={"skill_name": "S", "steps": ["a"]})
-        new = scheduler.evaluate(job.id, extract)
+        new = _submit_and_collect(queue, store, extract.id, job.id, result={"skill_name": "S", "steps": ["a"]})
 
         abstract = new[0]
         ctx = abstract.context
@@ -237,8 +234,7 @@ class TestScheduler:
             context={"skill": extract.result},
         )
         queue.claim(abstract.id, job.id)
-        queue.submit_result(abstract.id, job.id, result={"techniques": ["A"], "visual_target": {}})
-        new = scheduler.evaluate(job.id, abstract)
+        new = _submit_and_collect(queue, store, abstract.id, job.id, result={"techniques": ["A"], "visual_target": {}})
 
         assert len(new) == 1
         assert new[0].type == TaskType.COMPILE_DOCUMENTS
@@ -267,7 +263,7 @@ class TestScheduler:
 
         # Agent completes REFINE_SCENES — decides chunk is one coherent section
         queue.claim(refine.id, job.id)
-        queue.submit_result(refine.id, job.id, result={
+        new = _submit_and_collect(queue, store, refine.id, job.id, result={
             "sections": [
                 {
                     "frame_paths": ["/f0.png", "/f1.png"],
@@ -276,7 +272,6 @@ class TestScheduler:
                 },
             ],
         })
-        new = scheduler.evaluate(job.id, refine)
 
         assert len(new) == 2
         types = {t.type for t in new}
@@ -302,13 +297,12 @@ class TestScheduler:
 
         # Agent decides to split into 2 sub-sections
         queue.claim(refine.id, job.id)
-        queue.submit_result(refine.id, job.id, result={
+        new = _submit_and_collect(queue, store, refine.id, job.id, result={
             "sections": [
                 {"frame_paths": ["/f0.png"], "transcript": "first part.", "timestamp_range": [0, 30]},
                 {"frame_paths": ["/f1.png", "/f2.png"], "transcript": "second part.", "timestamp_range": [30, 60]},
             ],
         })
-        new = scheduler.evaluate(job.id, refine)
 
         assert len(new) == 4  # 2 analyze + 2 summarize
         analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
@@ -323,12 +317,22 @@ class TestScheduler:
         """When agent doesn't propagate frame_paths, scheduler distributes parent frames."""
         store, job, queue, scheduler = self._setup(tmp_path)
 
+        # Create real frame files so materialization can copy them
+        job_dir = store.get_job_dir(job.id)
+        frame_dir = job_dir / "sections" / "005" / "keyframes"
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        frame_paths = []
+        for i in range(3):
+            fp = frame_dir / f"f{i}.png"
+            fp.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            frame_paths.append(str(fp))
+
         refine = queue.create_task(
             job.id, TaskType.REFINE_SCENES,
             section_index=5,
             context={
                 "chunk_index": 5,
-                "frame_paths": ["/f0.png", "/f1.png", "/f2.png"],
+                "frame_paths": frame_paths,
                 "transcript": "part a. part b.",
                 "timestamp_range": [0, 60],
             },
@@ -336,20 +340,25 @@ class TestScheduler:
 
         # Agent returns sub-sections WITHOUT frame_paths
         queue.claim(refine.id, job.id)
-        queue.submit_result(refine.id, job.id, result={
+        new = _submit_and_collect(queue, store, refine.id, job.id, result={
             "sections": [
                 {"transcript": "part a.", "timestamp_range": [0, 30]},
                 {"transcript": "part b.", "timestamp_range": [30, 60]},
             ],
         })
-        new = scheduler.evaluate(job.id, refine)
 
         analyze = [t for t in new if t.type == TaskType.ANALYZE_FRAMES]
         # Each analyze task should have inherited frame_paths from parent
         assert len(analyze) == 2
-        # 3 frames / 2 subs: first gets [f0], second gets [f1, f2] (proportional split)
-        assert analyze[0].context["frame_paths"] == ["/f0.png"]
-        assert analyze[1].context["frame_paths"] == ["/f1.png", "/f2.png"]
+        # After materialization, frames are in sub-section directories
+        # 3 frames / 2 subs: first gets 1 frame, second gets 2 frames (proportional split)
+        assert len(analyze[0].context["frame_paths"]) == 1
+        assert len(analyze[1].context["frame_paths"]) == 2
+        # Verify frames are in materialized sub-section dirs
+        for fp in analyze[0].context["frame_paths"]:
+            assert "005_00" in fp
+        for fp in analyze[1].context["frame_paths"]:
+            assert "005_01" in fp
 
     def test_refine_skips_empty_transcript_sections(self, tmp_path):
         """Empty transcript sub-sections (pipeline artifacts) are filtered out."""
@@ -367,14 +376,13 @@ class TestScheduler:
         )
 
         queue.claim(refine.id, job.id)
-        queue.submit_result(refine.id, job.id, result={
+        new = _submit_and_collect(queue, store, refine.id, job.id, result={
             "sections": [
                 {"transcript": "real content", "timestamp_range": [0, 5]},
                 {"transcript": "", "timestamp_range": [5, 7]},
                 {"transcript": "  ", "timestamp_range": [7, 10]},
             ],
         })
-        new = scheduler.evaluate(job.id, refine)
 
         # Only 1 non-empty sub-section → 1 analyze + 1 summarize
         assert len(new) == 2
@@ -420,20 +428,17 @@ class TestScheduler:
                 {"frame_paths": ["/f0.png"], "transcript": "chunk zero", "timestamp_range": [0, 30]},
             ],
         })
-        scheduler.evaluate(job.id, r1)
 
         # Drive r1's section through analyze → summarize → annotate → complete
         tasks = store.load_tasks(job.id)
         for t in [t for t in tasks if t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)]:
             queue.claim(t.id, job.id)
             queue.submit_result(t.id, job.id, result={"data": "x"})
-            scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         annotate_r1 = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION][0]
         queue.claim(annotate_r1.id, job.id)
         queue.submit_result(annotate_r1.id, job.id, result={"annotations": []})
-        scheduler.evaluate(job.id, annotate_r1)
 
         # Neither consolidate_topics nor compile_summary should exist yet — r2 is still pending
         tasks = store.load_tasks(job.id)
@@ -449,7 +454,6 @@ class TestScheduler:
                 {"frame_paths": ["/f1.png"], "transcript": "chunk one", "timestamp_range": [30, 60]},
             ],
         })
-        scheduler.evaluate(job.id, r2)
 
         # Drive r2's section through analyze → summarize → annotate → complete
         tasks = store.load_tasks(job.id)
@@ -461,7 +465,6 @@ class TestScheduler:
         for t in pending_analyze_summarize:
             queue.claim(t.id, job.id)
             queue.submit_result(t.id, job.id, result={"data": "x"})
-            scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         annotate_r2 = [
@@ -470,7 +473,6 @@ class TestScheduler:
         ][0]
         queue.claim(annotate_r2.id, job.id)
         queue.submit_result(annotate_r2.id, job.id, result={"annotations": []})
-        scheduler.evaluate(job.id, annotate_r2)
 
         # NOW consolidate_topics should exist — both refine_scenes complete, all annotates done
         tasks = store.load_tasks(job.id)
@@ -543,31 +545,30 @@ class TestScheduler:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         compile_task = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
         queue.claim(compile_task.id, job.id)
-        queue.submit_result(compile_task.id, job.id, result={"compiled_summary": "overview"})
-        new = scheduler.evaluate(job.id, compile_task)
+        new = _submit_and_collect(queue, store, compile_task.id, job.id, result={"compiled_summary": "overview"})
 
         assert len(new) == 1
         assert new[0].type == TaskType.EXTRACT_KNOWLEDGE
         assert "summary" in new[0].context
         assert "sections" in new[0].context
 
-    def test_extract_knowledge_spawns_extract_operations(self, tmp_path):
-        """Completing extract_knowledge should spawn extract_operations (not compile_documents directly)."""
+    def test_extract_knowledge_spawns_consolidate_operations(self, tmp_path):
+        """Completing extract_knowledge spawns consolidate_operations (per-section path active)."""
         store, job, queue, scheduler = self._setup(tmp_path)
         sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
         scheduler.spawn_initial_tasks(job.id, sections)
 
+        # Drive all tasks through except EXTRACT_KNOWLEDGE and CONSOLIDATE_OPERATIONS
         for _ in range(20):
             tasks = store.load_tasks(job.id)
             pending_or_claimed = [
                 t for t in tasks
                 if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
-                and t.type != TaskType.EXTRACT_KNOWLEDGE
+                and t.type not in (TaskType.EXTRACT_KNOWLEDGE, TaskType.CONSOLIDATE_OPERATIONS)
             ]
             if not pending_or_claimed:
                 break
@@ -575,36 +576,36 @@ class TestScheduler:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
         queue.claim(ek.id, job.id)
-        queue.submit_result(ek.id, job.id, result={
+        new = _submit_and_collect(queue, store, ek.id, job.id, result={
             "skill": {"skill_name": "Test", "skill_tree": {"core_skills": []}},
             "abstract": {"core_principles": [{"name": "P1"}]},
         })
-        new = scheduler.evaluate(job.id, ek)
 
+        # Per-section ops were already completed in the drive loop, so
+        # CONSOLIDATE_OPERATIONS should spawn (not EXTRACT_OPERATIONS)
         assert len(new) == 1
-        assert new[0].type == TaskType.EXTRACT_OPERATIONS
+        assert new[0].type == TaskType.CONSOLIDATE_OPERATIONS
         ctx = new[0].context
         assert ctx["skill"]["skill_name"] == "Test"
         assert ctx["abstract"]["core_principles"][0]["name"] == "P1"
 
-    def test_extract_operations_spawns_compile_documents(self, tmp_path):
-        """Completing extract_operations should spawn compile_documents."""
+    def test_consolidate_operations_spawns_compile_documents(self, tmp_path):
+        """Completing consolidate_operations should spawn compile_documents."""
         store, job, queue, scheduler = self._setup(tmp_path)
         sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
         scheduler.spawn_initial_tasks(job.id, sections)
 
-        # Drive all tasks through, skipping extract_knowledge and extract_operations
+        # Drive all tasks through, skipping EXTRACT_KNOWLEDGE and CONSOLIDATE_OPERATIONS
         for _ in range(20):
             tasks = store.load_tasks(job.id)
             pending_or_claimed = [
                 t for t in tasks
                 if t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
-                and t.type not in (TaskType.EXTRACT_KNOWLEDGE, TaskType.EXTRACT_OPERATIONS)
+                and t.type not in (TaskType.EXTRACT_KNOWLEDGE, TaskType.CONSOLIDATE_OPERATIONS)
             ]
             if not pending_or_claimed:
                 break
@@ -612,29 +613,26 @@ class TestScheduler:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
-        # Complete extract_knowledge
+        # Complete extract_knowledge → spawns consolidate_operations
         tasks = store.load_tasks(job.id)
         ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
         queue.claim(ek.id, job.id)
-        queue.submit_result(ek.id, job.id, result={
+        new = _submit_and_collect(queue, store, ek.id, job.id, result={
             "skill": {"skill_name": "Test", "skill_tree": {"core_skills": []}},
             "abstract": {"core_principles": [{"name": "P1"}]},
         })
-        new = scheduler.evaluate(job.id, ek)
         assert len(new) == 1
-        assert new[0].type == TaskType.EXTRACT_OPERATIONS
+        assert new[0].type == TaskType.CONSOLIDATE_OPERATIONS
 
-        # Complete extract_operations
-        eo = new[0]
-        queue.claim(eo.id, job.id)
-        queue.submit_result(eo.id, job.id, result={
+        # Complete consolidate_operations → spawns compile_documents
+        co = new[0]
+        queue.claim(co.id, job.id)
+        new2 = _submit_and_collect(queue, store, co.id, job.id, result={
             "domain": "Blender 4.0",
             "operations": [{"id": "op_001", "name": "test_op"}],
             "sequences": [],
         })
-        new2 = scheduler.evaluate(job.id, eo)
 
         assert len(new2) == 1
         assert new2[0].type == TaskType.COMPILE_DOCUMENTS
@@ -661,15 +659,13 @@ class TestScheduler:
             context={"summary": compile_task.result},
         )
         queue.claim(extract.id, job.id)
-        queue.submit_result(extract.id, job.id, result={"skill_name": "S", "steps": []})
-        new = scheduler.evaluate(job.id, extract)
+        new = _submit_and_collect(queue, store, extract.id, job.id, result={"skill_name": "S", "steps": []})
         assert len(new) == 1
         assert new[0].type == TaskType.ABSTRACT_KNOWLEDGE
 
         abstract = new[0]
         queue.claim(abstract.id, job.id)
-        queue.submit_result(abstract.id, job.id, result={"core_principles": [{"name": "P"}]})
-        new2 = scheduler.evaluate(job.id, abstract)
+        new2 = _submit_and_collect(queue, store, abstract.id, job.id, result={"core_principles": [{"name": "P"}]})
         assert len(new2) == 1
         assert new2[0].type == TaskType.COMPILE_DOCUMENTS
 
@@ -732,6 +728,7 @@ class TestTopicIndexIntegration:
         store.save_job(job)
         queue = WorkQueue(store)
         scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
         return store, job, queue, scheduler
 
     def test_submit_analyze_updates_topic_index(self, tmp_path):
@@ -746,7 +743,6 @@ class TestTopicIndexIntegration:
         queue.submit_result(t.id, job.id, result={
             "analysis": {"techniques_observed": ["Color Ramp", "Noise Texture"]}
         })
-        scheduler.evaluate(job.id, t)
 
         idx = store.load_topic_index(job.id)
         assert idx is not None
@@ -763,10 +759,8 @@ class TestTopicIndexIntegration:
         })
         queue.claim(t_a.id, job.id)
         queue.submit_result(t_a.id, job.id, result={"analysis": {"techniques_observed": ["Color Ramp"]}})
-        scheduler.evaluate(job.id, t_a)
         queue.claim(t_s.id, job.id)
         queue.submit_result(t_s.id, job.id, result={"summary": "things"})
-        scheduler.evaluate(job.id, t_s)
 
         tasks = store.load_tasks(job.id)
         annotate = next(t for t in tasks if t.type == TaskType.ANNOTATE_SECTION)
@@ -774,7 +768,6 @@ class TestTopicIndexIntegration:
         queue.submit_result(annotate.id, job.id, result={
             "key_techniques": ["Color Ramp for shading", "Data Transfer modifier"]
         })
-        scheduler.evaluate(job.id, annotate)
 
         idx = store.load_topic_index(job.id)
         assert idx is not None
@@ -792,7 +785,6 @@ class TestTopicIndexIntegration:
             queue.submit_result(t.id, job.id, result={
                 "analysis": {"techniques_observed": ["Distribute Points on Faces for scattering"]}
             })
-            scheduler.evaluate(job.id, t)
 
         idx = store.load_topic_index(job.id)
         assert len(idx._entries) == 1
@@ -813,11 +805,9 @@ class TestTopicIndexIntegration:
         queue.submit_result(t_a.id, job.id, result={
             "analysis": {"techniques_observed": ["Color Ramp", "Noise Texture"]}
         })
-        scheduler.evaluate(job.id, t_a)
 
         queue.claim(t_s.id, job.id)
-        queue.submit_result(t_s.id, job.id, result={"summary": "things"})
-        new = scheduler.evaluate(job.id, t_s)
+        new = _submit_and_collect(queue, store, t_s.id, job.id, result={"summary": "things"})
 
         assert len(new) == 1
         assert new[0].type == TaskType.ANNOTATE_SECTION
@@ -845,7 +835,6 @@ class TestTopicIndexIntegration:
                     "key_techniques": ["Tech B"],
                     "data": "x",
                 })
-                scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         assert any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks)
@@ -867,15 +856,13 @@ class TestTopicIndexIntegration:
                 if t.status == TaskStatus.PENDING:
                     queue.claim(t.id, job.id)
                 queue.submit_result(t.id, job.id, result={"data": "x"})
-                scheduler.evaluate(job.id, t)
 
         tasks = store.load_tasks(job.id)
         ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
         queue.claim(ct.id, job.id)
-        queue.submit_result(ct.id, job.id, result={
+        new = _submit_and_collect(queue, store, ct.id, job.id, result={
             "consolidated_index": {}, "merge_log": [],
         })
-        new = scheduler.evaluate(job.id, ct)
 
         assert any(t.type == TaskType.COMPILE_SUMMARY for t in new)
 
@@ -887,6 +874,7 @@ class TestNodeGraphSpawning:
         store.save_job(job)
         queue = WorkQueue(store)
         scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
         return store, job, queue, scheduler
 
     def test_node_graph_flagged_spawns_analyze(self, tmp_path):
@@ -903,7 +891,7 @@ class TestNodeGraphSpawning:
             },
         )
         queue.claim(t.id, job.id)
-        queue.submit_result(t.id, job.id, result={
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
             "analysis": {
                 "section_topic": "Geometry Nodes Setup",
                 "frame_descriptions": [
@@ -915,7 +903,6 @@ class TestNodeGraphSpawning:
                 "techniques_observed": ["Distribute Points"],
             }
         })
-        new = scheduler.evaluate(job.id, t)
         ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
         assert len(ng_tasks) == 1
         ctx = ng_tasks[0].context
@@ -938,7 +925,7 @@ class TestNodeGraphSpawning:
             },
         )
         queue.claim(t.id, job.id)
-        queue.submit_result(t.id, job.id, result={
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
             "analysis": {
                 "frame_descriptions": [
                     {"description": "Just a viewport", "contains_node_graph": False},
@@ -946,7 +933,6 @@ class TestNodeGraphSpawning:
                 "techniques_observed": ["Color Ramp"],
             }
         })
-        new = scheduler.evaluate(job.id, t)
         ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
         assert len(ng_tasks) == 0
 
@@ -964,7 +950,7 @@ class TestNodeGraphSpawning:
             },
         )
         queue.claim(t.id, job.id)
-        queue.submit_result(t.id, job.id, result={
+        new1 = _submit_and_collect(queue, store, t.id, job.id, result={
             "analysis": {
                 "frame_descriptions": [
                     {"description": "Node editor", "contains_node_graph": True,
@@ -972,7 +958,6 @@ class TestNodeGraphSpawning:
                 ],
             }
         })
-        new1 = scheduler.evaluate(job.id, t)
         assert len([t for t in new1 if t.type == TaskType.ANALYZE_NODE_GRAPH]) == 1
 
         # Evaluate again — should not spawn another
@@ -1038,7 +1023,7 @@ class TestNodeGraphSpawning:
             },
         )
         queue.claim(t.id, job.id)
-        queue.submit_result(t.id, job.id, result={
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
             "analysis": {
                 "frame_descriptions": [
                     {"description": "Node editor", "contains_node_graph": True,
@@ -1046,7 +1031,6 @@ class TestNodeGraphSpawning:
                 ],
             }
         })
-        new = scheduler.evaluate(job.id, t)
         ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
         assert len(ng_tasks) == 1
         flagged = ng_tasks[0].context["flagged_frames"][0]
@@ -1078,7 +1062,7 @@ class TestNodeGraphSpawning:
             },
         )
         queue.claim(t.id, job.id)
-        queue.submit_result(t.id, job.id, result={
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
             "analysis": {
                 "frame_descriptions": [
                     {"description": "Simple graph", "contains_node_graph": True,
@@ -1086,7 +1070,6 @@ class TestNodeGraphSpawning:
                 ],
             }
         })
-        new = scheduler.evaluate(job.id, t)
         ng_tasks = [t for t in new if t.type == TaskType.ANALYZE_NODE_GRAPH]
         assert len(ng_tasks) == 1
         flagged = ng_tasks[0].context["flagged_frames"][0]
@@ -1178,3 +1161,312 @@ def test_apply_frame_selection_keeps_minimum():
     ]
     result = _apply_frame_selection(section, selected)
     assert len(result["keyframe_paths"]) >= 1
+
+
+class TestMaterializationIntegration:
+    """Integration tests: _spawn_from_refined materializes sub-section directories."""
+
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_spawn_from_refined_materializes_sections(self, tmp_path):
+        """End-to-end: refine result creates sub-section directories on disk."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create actual frame files in the job's chunk directory
+        job_dir = store.get_job_dir(job.id)
+        chunk_dir = job_dir / "sections" / "000" / "keyframes"
+        chunk_dir.mkdir(parents=True, exist_ok=True)
+        frame_paths = []
+        for i in range(3):
+            fp = chunk_dir / f"frame_{i:03d}.png"
+            fp.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            frame_paths.append(str(fp))
+
+        # Create a REFINE_SCENES task with real file paths
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=0,
+            context={
+                "chunk_index": 0,
+                "frame_paths": frame_paths,
+                "transcript": "first part. second part.",
+                "timestamp_range": [0, 60],
+            },
+        )
+
+        # Agent splits into 2 sub-sections
+        queue.claim(refine.id, job.id)
+        new_tasks = _submit_and_collect(queue, store, refine.id, job.id, result={
+            "sections": [
+                {"transcript": "first part.", "timestamp_range": [0, 30]},
+                {"transcript": "second part.", "timestamp_range": [30, 60]},
+            ],
+        })
+
+        # Verify sub-section directories were created
+        sub_000 = job_dir / "sections" / "000_00" / "keyframes"
+        sub_001 = job_dir / "sections" / "000_01" / "keyframes"
+        assert sub_000.is_dir(), "Sub-section 000_00 directory not created"
+        assert sub_001.is_dir(), "Sub-section 000_01 directory not created"
+
+        # Verify analyze tasks point to materialized frame paths (in sub-section dirs)
+        analyze_tasks = [t for t in new_tasks if t.type == TaskType.ANALYZE_FRAMES]
+        assert len(analyze_tasks) == 2
+        for at in analyze_tasks:
+            for fp in at.context["frame_paths"]:
+                assert "_00" in fp or "_01" in fp, f"Frame path not materialized: {fp}"
+
+    def test_spawn_from_refined_falls_back_on_missing_frames(self, tmp_path):
+        """When parent frames don't exist on disk, materialization still works (empty)."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        refine = queue.create_task(
+            job.id, TaskType.REFINE_SCENES,
+            section_index=0,
+            context={
+                "chunk_index": 0,
+                "frame_paths": ["/nonexistent/f0.png"],
+                "transcript": "some content",
+                "timestamp_range": [0, 10],
+            },
+        )
+
+        queue.claim(refine.id, job.id)
+        # Should not raise — materialization handles missing frames gracefully
+        new_tasks = _submit_and_collect(queue, store, refine.id, job.id, result={
+            "sections": [
+                {"transcript": "some content", "timestamp_range": [0, 10]},
+            ],
+        })
+        assert len(new_tasks) == 2
+
+
+class TestSectionOperations:
+    """Tests for the per-section operations extraction cascade."""
+
+    def _setup(self, tmp_path, *, with_manifest=False):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        if with_manifest:
+            sections = [Section(index=0, start=0.0, end=10.0, transcript="hi", keyframe_paths=["/f.png"])]
+            store.save_manifest(job.id, sections, {"title": "Test"})
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def _drive_to_annotate(self, store, job, queue, scheduler):
+        """Drive pipeline through initial tasks to get a completed annotate_section."""
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 5]}]
+        scheduler.spawn_initial_tasks(job.id, sections)
+        tasks = store.load_tasks(job.id)
+        for t in tasks:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+        tasks = store.load_tasks(job.id)
+        annotate = next(t for t in tasks if t.type == TaskType.ANNOTATE_SECTION)
+        queue.claim(annotate.id, job.id)
+        queue.submit_result(annotate.id, job.id, result={"annotations": [], "key_techniques": ["Noise"]})
+        return annotate
+
+    def test_annotate_spawns_section_operations(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+        # Auto-cascade in submit_result already spawned downstream tasks
+        tasks = store.load_tasks(job.id)
+        types = {t.type for t in tasks}
+        assert TaskType.EXTRACT_SECTION_OPERATIONS in types
+
+    def test_section_ops_not_duplicated(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+        # Auto-cascade already spawned section ops via submit_result
+        # Re-evaluate should not create a second one
+        new2 = scheduler.evaluate(job.id, annotate)
+        section_ops = [t for t in new2 if t.type == TaskType.EXTRACT_SECTION_OPERATIONS]
+        assert len(section_ops) == 0
+
+    def test_all_section_ops_plus_knowledge_spawns_consolidate(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+
+        # Complete section ops
+        tasks = store.load_tasks(job.id)
+        sec_op = next(t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op.id, job.id)
+        queue.submit_result(sec_op.id, job.id, result={
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add node"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        })
+        # Section ops done but extract_knowledge not yet — should NOT spawn consolidate
+        tasks = store.load_tasks(job.id)
+        assert not any(t.type == TaskType.CONSOLIDATE_OPERATIONS for t in tasks)
+
+        # Drive consolidate_topics → compile_summary → extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+
+        tasks = store.load_tasks(job.id)
+        cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
+        queue.claim(cs.id, job.id)
+        queue.submit_result(cs.id, job.id, result={"compiled_summary": "Summary"})
+
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        new3 = _submit_and_collect(queue, store, ek.id, job.id, result={
+            "skill": {"skill_name": "Test", "steps": []},
+            "abstract": {"core_principles": []},
+        })
+
+        # Now both section ops and extract_knowledge are done → CONSOLIDATE_OPERATIONS
+        assert any(t.type == TaskType.CONSOLIDATE_OPERATIONS for t in new3)
+        # Old EXTRACT_OPERATIONS should NOT be spawned (per-section path active)
+        assert not any(t.type == TaskType.EXTRACT_OPERATIONS for t in new3)
+
+    def test_consolidate_ops_spawns_compile_documents(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+
+        # Complete section ops
+        tasks = store.load_tasks(job.id)
+        sec_op = next(t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op.id, job.id)
+        queue.submit_result(sec_op.id, job.id, result={
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        })
+
+        # Drive through consolidate_topics → compile_summary → extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+        tasks = store.load_tasks(job.id)
+        cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
+        queue.claim(cs.id, job.id)
+        queue.submit_result(cs.id, job.id, result={"compiled_summary": "S"})
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        queue.submit_result(ek.id, job.id, result={
+            "skill": {"skill_name": "T", "steps": []},
+            "abstract": {"core_principles": []},
+        })
+
+        # Complete CONSOLIDATE_OPERATIONS
+        tasks = store.load_tasks(job.id)
+        co = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_OPERATIONS)
+        queue.claim(co.id, job.id)
+        new = _submit_and_collect(queue, store, co.id, job.id, result={
+            "domain": "Test",
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add"}],
+            "sequences": [],
+        })
+        assert any(t.type == TaskType.COMPILE_DOCUMENTS for t in new)
+
+    def test_section_ops_receive_known_operations(self, tmp_path):
+        """extract_section_operations context includes known_operations from OperationIndex."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Drive two sections to annotate
+        sections = [
+            {"index": 0, "frame_paths": ["/f0.png"], "transcript": "hi", "timestamp_range": [0, 5]},
+            {"index": 1, "frame_paths": ["/f1.png"], "transcript": "bye", "timestamp_range": [5, 10]},
+        ]
+        scheduler.spawn_initial_tasks(job.id, sections)
+        tasks = store.load_tasks(job.id)
+
+        # Complete section 0 analyze + summarize → annotate
+        for t in [t for t in tasks if t.section_index == 0]:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+        tasks = store.load_tasks(job.id)
+        annotate0 = next(t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.section_index == 0)
+        queue.claim(annotate0.id, job.id)
+        new0 = _submit_and_collect(queue, store, annotate0.id, job.id, result={"annotations": [], "key_techniques": ["Noise"]})
+
+        # Complete section 0 extract_section_operations (populates OperationIndex)
+        sec_op0 = next(t for t in new0 if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op0.id, job.id)
+        queue.submit_result(sec_op0.id, job.id, result={
+            "section_index": 0,
+            "operations": [{"id": "op_001", "name": "add_node", "category": "node_graph",
+                            "parameters": {}, "description": "Add node"}],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        })
+
+        # Now complete section 1 analyze + summarize → annotate
+        tasks = store.load_tasks(job.id)
+        for t in [t for t in tasks if t.section_index == 1 and t.type in (TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT)]:
+            queue.claim(t.id, job.id)
+            queue.submit_result(t.id, job.id, result={"data": "x"})
+        tasks = store.load_tasks(job.id)
+        annotate1 = next(t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.section_index == 1)
+        queue.claim(annotate1.id, job.id)
+        new1 = _submit_and_collect(queue, store, annotate1.id, job.id, result={"annotations": []})
+
+        # The section 1 extract_section_operations should have known_operations in context
+        sec_op1 = next(t for t in new1 if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        known = sec_op1.context.get("known_operations", [])
+        assert len(known) == 1
+        assert known[0]["name"] == "add_node"
+        assert known[0]["category"] == "node_graph"
+        assert known[0]["seen_in"] == 1
+
+    def test_consolidate_ops_receives_clusters(self, tmp_path):
+        """consolidate_operations context includes operation_clusters from OperationIndex."""
+        store, job, queue, scheduler = self._setup(tmp_path, with_manifest=True)
+        annotate = self._drive_to_annotate(store, job, queue, scheduler)
+
+        # Complete section ops
+        tasks = store.load_tasks(job.id)
+        sec_op = next(t for t in tasks if t.type == TaskType.EXTRACT_SECTION_OPERATIONS)
+        queue.claim(sec_op.id, job.id)
+        queue.submit_result(sec_op.id, job.id, result={
+            "section_index": 0,
+            "operations": [
+                {"id": "op_001", "name": "add_node", "category": "node_graph",
+                 "parameters": {}, "description": "Add node"},
+            ],
+            "sequence": {"steps": ["op_001"], "bindings": {}},
+        })
+
+        # Drive through consolidate_topics → compile_summary → extract_knowledge
+        tasks = store.load_tasks(job.id)
+        ct = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS)
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+        tasks = store.load_tasks(job.id)
+        cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
+        queue.claim(cs.id, job.id)
+        queue.submit_result(cs.id, job.id, result={"compiled_summary": "S"})
+        tasks = store.load_tasks(job.id)
+        ek = next(t for t in tasks if t.type == TaskType.EXTRACT_KNOWLEDGE)
+        queue.claim(ek.id, job.id)
+        queue.submit_result(ek.id, job.id, result={
+            "skill": {"skill_name": "T", "steps": []},
+            "abstract": {"core_principles": []},
+        })
+
+        # CONSOLIDATE_OPERATIONS should now exist
+        tasks = store.load_tasks(job.id)
+        co = next(t for t in tasks if t.type == TaskType.CONSOLIDATE_OPERATIONS)
+        # Verify operation_clusters is in context
+        clusters = co.context.get("operation_clusters", [])
+        assert isinstance(clusters, list)

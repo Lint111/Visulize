@@ -2,6 +2,7 @@
 
 from visulize.work.queue import WorkQueue
 from visulize.work.models import Job, Task, TaskType, TaskStatus
+from visulize.work.scheduler import Scheduler
 from visulize.storage import Storage
 
 
@@ -179,6 +180,117 @@ class TestWorkQueue:
         result = _handle_poll_and_claim(job.id, 5, store, agent_model="sonnet")
         assert len(result["tasks"]) == 1
         assert result["tasks"][0]["agent_model"] == "sonnet"
+
+    def test_submit_result_auto_cascades_without_orchestrator(self, tmp_path):
+        """WorkQueue.submit_result() must trigger cascade scheduling
+        even when called directly (no TaskOrchestrator wrapper).
+
+        This is the core regression test for the MCP vs Python API divergence
+        bug: previously, WorkQueue.submit_result() did NOT trigger
+        scheduler.evaluate(), causing downstream tasks to never spawn.
+        """
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        # Use plain WorkQueue — NO TaskOrchestrator
+        queue = WorkQueue(store)
+
+        # Create both tasks needed to trigger annotate_section cascade
+        t_analyze = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            context={"frame_paths": ["/f.png"], "transcript": "hi",
+                     "section_index": 0, "timestamp_range": [0, 10]},
+            section_index=0,
+        )
+        t_summarize = queue.create_task(
+            job.id, TaskType.SUMMARIZE_TRANSCRIPT,
+            context={"transcript": "hi", "section_index": 0,
+                     "timestamp_range": [0, 10]},
+            section_index=0,
+        )
+
+        # Complete both — cascade should auto-spawn annotate_section
+        queue.claim(t_analyze.id, job.id)
+        queue.submit_result(t_analyze.id, job.id, result={
+            "analysis": {"section_topic": "test", "frame_descriptions": []},
+        })
+
+        queue.claim(t_summarize.id, job.id)
+        queue.submit_result(t_summarize.id, job.id, result={
+            "summary": "test summary",
+        })
+
+        # Verify annotate_section was spawned by auto-cascade
+        tasks = store.load_tasks(job.id)
+        annotate = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(annotate) == 1, (
+            f"Expected 1 annotate_section task spawned by auto-cascade, "
+            f"got {len(annotate)}. Types: {[t.type.value for t in tasks]}"
+        )
+        assert annotate[0].section_index == 0
+        assert annotate[0].status == TaskStatus.PENDING
+
+    def test_batch_submit_result_auto_cascades(self, tmp_path):
+        """batch_submit_result() must also trigger cascade for each task."""
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        queue = WorkQueue(store)
+        t_analyze = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            context={"frame_paths": ["/f.png"], "transcript": "hi",
+                     "section_index": 0, "timestamp_range": [0, 10]},
+            section_index=0,
+        )
+        t_summarize = queue.create_task(
+            job.id, TaskType.SUMMARIZE_TRANSCRIPT,
+            context={"transcript": "hi", "section_index": 0,
+                     "timestamp_range": [0, 10]},
+            section_index=0,
+        )
+
+        queue.claim(t_analyze.id, job.id)
+        queue.claim(t_summarize.id, job.id)
+
+        # Submit both via batch — cascade should trigger for each
+        queue.batch_submit_result([
+            {"task_id": t_analyze.id, "result": {
+                "analysis": {"section_topic": "test", "frame_descriptions": []},
+            }},
+            {"task_id": t_summarize.id, "result": {
+                "summary": "batch summary",
+            }},
+        ], job.id)
+
+        tasks = store.load_tasks(job.id)
+        annotate = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(annotate) == 1, (
+            f"Expected 1 annotate_section from batch auto-cascade, "
+            f"got {len(annotate)}"
+        )
+
+    def test_set_scheduler_prevents_lazy_creation(self, tmp_path):
+        """When set_scheduler() is called, no lazy scheduler is created."""
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            context={"frame_paths": [], "section_index": 0},
+            section_index=0,
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"analysis": {}})
+
+        # The wired scheduler should be the one used (not a lazy-created one)
+        assert queue._scheduler is scheduler
 
     def test_export_includes_pipeline_timing(self, tmp_path):
         """Verify export_artifacts writes pipeline_timing to manifest."""

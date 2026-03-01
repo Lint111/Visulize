@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from visulize import __version__
 from visulize.storage import Storage
 from visulize.work.models import JobStatus, Section, TaskType
 from visulize.work.queue import WorkQueue
@@ -97,6 +98,7 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
                 "url": job.source if job.source.startswith("http") else "",
                 "duration": info.get("duration"),
                 "total_sections": len(sections),
+                "pipeline_version": __version__,
             },
         )
 
@@ -393,6 +395,7 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
                 "total_sections": total_sections,
                 "time_chunks": len(time_chunks),
                 "streaming": True,
+                "pipeline_version": __version__,
             },
         )
 

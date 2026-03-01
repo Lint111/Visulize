@@ -1,17 +1,50 @@
-"""Work queue — task CRUD and state transitions."""
+"""Work queue — task CRUD and state transitions.
+
+All submit operations (submit_result, batch_submit_result) automatically
+trigger cascade scheduling via the wired Scheduler.  This eliminates the
+divergence between MCP tool calls and direct Python API usage.
+"""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 from visulize.storage import Storage
 from visulize.work.models import Task, TaskType, TaskStatus
 from visulize.work.schemas import get_schema
 
+logger = logging.getLogger("visulize.queue")
+
 
 class WorkQueue:
     def __init__(self, storage: Storage):
         self._storage = storage
+        self._scheduler = None  # wired via set_scheduler() or lazy-created
+
+    def set_scheduler(self, scheduler) -> None:
+        """Wire a Scheduler for automatic cascade evaluation on submit.
+
+        Called by TaskOrchestrator.from_storage() to share its scheduler
+        instance.  If not called, submit operations lazily create one.
+        """
+        self._scheduler = scheduler
+
+    def _ensure_cascade(self, job_id: str, task: Task) -> list[Task]:
+        """Run cascade scheduling after a task completes.
+
+        Uses the wired scheduler if available, otherwise lazily creates one.
+        This ensures every submit path — MCP, TaskOrchestrator, or direct
+        WorkQueue usage — triggers downstream task spawning.
+        """
+        if self._scheduler is None:
+            from visulize.work.scheduler import Scheduler
+            self._scheduler = Scheduler(self, self._storage)
+            logger.info(
+                "Auto-created Scheduler for cascade evaluation "
+                "(consider using TaskOrchestrator for richer return values)"
+            )
+        return self._scheduler.evaluate(job_id, task)
 
     def create_task(
         self,
@@ -177,6 +210,7 @@ class WorkQueue:
             if t.id == task_id:
                 t.complete(result=result)
                 self._storage.save_tasks(job_id, tasks)
+                self._ensure_cascade(job_id, t)
                 return t
         raise ValueError(f"Task {task_id} not found")
 
@@ -185,6 +219,9 @@ class WorkQueue:
 
         Each entry in *submissions* must have ``task_id`` and ``result`` keys.
         Returns the list of completed Task objects.
+
+        Cascade scheduling runs for each completed task after the batch save,
+        so downstream tasks from earlier submissions can influence later ones.
         """
         if not submissions:
             return []
@@ -199,6 +236,8 @@ class WorkQueue:
             t.complete(result=sub["result"])
             completed.append(t)
         self._storage.save_tasks(job_id, tasks)
+        for task in completed:
+            self._ensure_cascade(job_id, task)
         return completed
 
     def fail(self, task_id: str, job_id: str, reason: str) -> Task:

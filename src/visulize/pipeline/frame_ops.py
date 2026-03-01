@@ -40,8 +40,8 @@ def crop(
     w, h : int
         Width and height of the crop rectangle (pixels).
     output_path : path-like, optional
-        Destination file.  Defaults to ``{stem}_crop_{counter}{suffix}``
-        in the same directory as the source frame.
+        Destination file.  Defaults to ``variants/{stem}_crop_{counter}{suffix}``
+        inside a ``variants/`` subdirectory of the source frame's directory.
 
     Raises
     ------
@@ -71,8 +71,10 @@ def crop(
     cropped = img[y : y + h, x : x + w]
 
     if output_path is None:
+        variants_dir = frame_path.parent / "variants"
+        variants_dir.mkdir(parents=True, exist_ok=True)
         output_path = (
-            frame_path.parent
+            variants_dir
             / f"{frame_path.stem}_crop_{_crop_counter}{frame_path.suffix}"
         )
         _crop_counter += 1
@@ -102,7 +104,8 @@ def grid_split(
     rows, cols : int
         Number of rows and columns in the grid.
     output_dir : path-like, optional
-        Directory for tile files.  Defaults to the source frame's directory.
+        Directory for tile files.  Defaults to a ``variants/`` subdirectory
+        of the source frame's directory.
 
     Returns
     -------
@@ -123,7 +126,8 @@ def grid_split(
         raise FileNotFoundError(f"Cannot read image: {frame_path}")
 
     if output_dir is None:
-        output_dir = frame_path.parent
+        output_dir = frame_path.parent / "variants"
+        output_dir.mkdir(parents=True, exist_ok=True)
     else:
         output_dir = Path(output_dir)
 
@@ -202,7 +206,9 @@ def numbered_callouts(
             )
 
     if output_path is None:
-        output_path = frame_path.parent / f"{frame_path.stem}_callouts{frame_path.suffix}"
+        variants_dir = frame_path.parent / "variants"
+        variants_dir.mkdir(parents=True, exist_ok=True)
+        output_path = variants_dir / f"{frame_path.stem}_callouts{frame_path.suffix}"
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(output_path), img)
@@ -254,7 +260,9 @@ def composite(
             raise ValueError(f"Unknown operation type: {op_type!r}")
 
     if output_path is None:
-        output_path = frame_path.parent / f"{frame_path.stem}_composite{frame_path.suffix}"
+        variants_dir = frame_path.parent / "variants"
+        variants_dir.mkdir(parents=True, exist_ok=True)
+        output_path = variants_dir / f"{frame_path.stem}_composite{frame_path.suffix}"
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 

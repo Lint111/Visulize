@@ -67,7 +67,7 @@ class TestCrop:
         out = crop(frame, x=0, y=0, w=10, h=10)
         assert "_crop_" in out.name
         assert out.suffix == ".png"
-        assert out.parent == tmp_path
+        assert out.parent == tmp_path / "variants"
 
     def test_crop_custom_output(self, tmp_path):
         frame = _make_frame(tmp_path, "frame.png", h=50, w=50)

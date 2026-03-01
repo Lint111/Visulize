@@ -1,9 +1,11 @@
-"""Task orchestrator — coordinates WorkQueue state transitions with Scheduler evaluation.
+"""Task orchestrator — adds validation/normalization on top of WorkQueue.
 
-This is the correct entry point for any code path (MCP or Python API) that
-submits task results and expects downstream tasks to be spawned.  Using
-``WorkQueue.submit_result()`` directly will mark the task complete but will
-**not** trigger the scheduler — use this class instead.
+WorkQueue.submit_result() and batch_submit_result() now trigger cascade
+scheduling automatically, so this class focuses on result normalization,
+validation, and enriched return values (spawned task lists).
+
+Both direct WorkQueue usage and TaskOrchestrator usage trigger the same
+cascade behavior — there is no divergence between MCP and Python API paths.
 """
 
 from __future__ import annotations
@@ -16,20 +18,22 @@ from visulize.work.schemas import validate_result, normalize_result
 
 
 class TaskOrchestrator:
-    """Coordinates task state management with dependency scheduling.
+    """Adds validation, normalization, and enriched responses to WorkQueue.
 
     Usage::
 
         storage = Storage(data_dir="./data")
-        queue = WorkQueue(storage)
-        scheduler = Scheduler(queue, storage)
-        orchestrator = TaskOrchestrator(queue, scheduler, storage)
+        orchestrator = TaskOrchestrator.from_storage(storage)
 
-        # Single submit — always triggers scheduler
+        # Single submit — validates, normalizes, cascades, returns spawned info
         result = orchestrator.submit_result(task_id, job_id, data)
 
-        # Batch submit — triggers scheduler for each completed task
+        # Batch submit — same guarantees for each task
         result = orchestrator.batch_submit(submissions, job_id)
+
+    Note: Direct ``WorkQueue.submit_result()`` also triggers cascade
+    scheduling.  Use TaskOrchestrator when you need validation/normalization
+    or want the enriched response with spawned task IDs.
     """
 
     def __init__(self, queue: WorkQueue, scheduler: Scheduler, storage: Storage):
@@ -42,17 +46,18 @@ class TaskOrchestrator:
         """Convenience constructor — builds queue + scheduler from storage."""
         queue = WorkQueue(storage)
         scheduler = Scheduler(queue, storage)
+        queue.set_scheduler(scheduler)
         return cls(queue, scheduler, storage)
 
     def submit_result(
         self, task_id: str, job_id: str, result: dict,
         *, normalize: bool = True, validate: bool = True,
     ) -> dict:
-        """Submit result, trigger scheduler, return spawned tasks.
+        """Submit result with validation and return spawned task info.
 
-        This is the equivalent of the MCP ``submit_result`` handler — it
-        normalizes, validates, completes the task, and evaluates downstream
-        dependencies in one call.
+        Normalizes and validates the result, then delegates to
+        WorkQueue.submit_result() which handles both completion and
+        cascade scheduling.
         """
         if normalize:
             result = normalize_result(result)
@@ -63,8 +68,14 @@ class TaskOrchestrator:
             if task_obj is not None:
                 validation_warnings = validate_result(task_obj.type, result)
 
+        # Snapshot task IDs before submit to detect spawned tasks
+        tasks_before = {t.id for t in self._storage.load_tasks(job_id)}
+
         task = self._queue.submit_result(task_id, job_id, result=result)
-        new_tasks = self._scheduler.evaluate(job_id, task)
+
+        # Find tasks spawned by cascade
+        tasks_after = self._storage.load_tasks(job_id)
+        new_tasks = [t for t in tasks_after if t.id not in tasks_before]
 
         return {
             "status": "completed",
@@ -82,24 +93,29 @@ class TaskOrchestrator:
         }
 
     def batch_submit(self, submissions: list[dict], job_id: str) -> dict:
-        """Submit multiple results and trigger scheduling for each.
+        """Submit multiple results with cascade scheduling.
 
-        This is the equivalent of the MCP ``batch_submit`` handler.
+        WorkQueue.batch_submit_result() handles both completion and
+        cascade evaluation for each task.
         """
+        # Snapshot task IDs before batch submit
+        tasks_before = {t.id for t in self._storage.load_tasks(job_id)}
+
         completed = self._queue.batch_submit_result(submissions, job_id)
-        all_spawned: list[str] = []
-        all_unlocked: list[dict] = []
-        for task in completed:
-            new_tasks = self._scheduler.evaluate(job_id, task)
-            for t in new_tasks:
-                all_spawned.append(t.id)
-                all_unlocked.append({
+
+        # Find all tasks spawned during batch cascade
+        tasks_after = self._storage.load_tasks(job_id)
+        new_tasks = [t for t in tasks_after if t.id not in tasks_before]
+
+        return {
+            "submitted": len(completed),
+            "spawned_tasks": [t.id for t in new_tasks],
+            "unlocked": [
+                {
                     "id": t.id,
                     "type": t.type.value if hasattr(t.type, "value") else str(t.type),
                     "section_index": t.section_index,
-                })
-        return {
-            "submitted": len(completed),
-            "spawned_tasks": all_spawned,
-            "unlocked": all_unlocked,
+                }
+                for t in new_tasks
+            ],
         }
