@@ -76,6 +76,58 @@ class TestTask:
         assert restored.type == task.type
         assert restored.depends_on == ["task-a", "task-b"]
 
+    def test_task_agent_model_default_none(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        assert task.agent_model is None
+
+    def test_task_claim_with_agent_model(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claim(agent_model="haiku")
+        assert task.status == TaskStatus.CLAIMED
+        assert task.claimed_at is not None
+        assert task.agent_model == "haiku"
+
+    def test_task_claim_without_agent_model(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claim()
+        assert task.status == TaskStatus.CLAIMED
+        assert task.agent_model is None
+
+    def test_task_duration_seconds(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claimed_at = "2026-03-01T10:00:00+00:00"
+        task.completed_at = "2026-03-01T10:00:05.5+00:00"
+        assert task.duration_seconds == 5.5
+
+    def test_task_duration_seconds_none_when_not_completed(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claim()
+        assert task.duration_seconds is None
+
+    def test_task_duration_seconds_none_when_not_claimed(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        assert task.duration_seconds is None
+
+    def test_task_agent_model_roundtrip(self):
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claim(agent_model="sonnet")
+        task.complete(result={"x": 1})
+        d = task.to_dict()
+        assert d["agent_model"] == "sonnet"
+        restored = Task.from_dict(d)
+        assert restored.agent_model == "sonnet"
+
+    def test_task_from_dict_missing_agent_model(self):
+        """Backward compat: old persisted tasks without agent_model field."""
+        d = {
+            "id": "abc123", "job_id": "job1", "type": "analyze_frames",
+            "status": "completed", "section_index": 0, "depends_on": [],
+            "context": {}, "result": {}, "claimed_at": "2026-03-01T10:00:00+00:00",
+            "completed_at": "2026-03-01T10:00:05+00:00", "error": None,
+        }
+        task = Task.from_dict(d)
+        assert task.agent_model is None
+
     def test_task_from_dict_handles_unknown_status(self):
         task_dict = {
             "id": "abc123",

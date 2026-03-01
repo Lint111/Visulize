@@ -28,7 +28,11 @@ class TaskType(StrEnum):
     ABSTRACT_KNOWLEDGE = "abstract_knowledge"
     EXTRACT_KNOWLEDGE = "extract_knowledge"
     EXTRACT_OPERATIONS = "extract_operations"
+    EXTRACT_SECTION_OPERATIONS = "extract_section_operations"
+    CONSOLIDATE_OPERATIONS = "consolidate_operations"
     ANALYZE_NODE_GRAPH = "analyze_node_graph"
+    GENERATE_VARIANTS = "generate_variants"
+    ANALYZE_VARIANT = "analyze_variant"
     CONSOLIDATE_TOPICS = "consolidate_topics"
     COMPILE_DOCUMENTS = "compile_documents"
 
@@ -145,6 +149,19 @@ class Task:
     claimed_at: str | None = None
     completed_at: str | None = None
     error: str | None = None
+    agent_model: str | None = None
+
+    @property
+    def duration_seconds(self) -> float | None:
+        """Seconds from claim to completion. None if timestamps missing."""
+        if not self.claimed_at or not self.completed_at:
+            return None
+        try:
+            claimed = datetime.fromisoformat(self.claimed_at)
+            completed = datetime.fromisoformat(self.completed_at)
+            return (completed - claimed).total_seconds()
+        except (ValueError, TypeError):
+            return None
 
     @classmethod
     def create(
@@ -165,9 +182,11 @@ class Task:
             context=context,
         )
 
-    def claim(self) -> None:
+    def claim(self, agent_model: str | None = None) -> None:
         self.status = TaskStatus.CLAIMED
         self.claimed_at = _now_iso()
+        if agent_model:
+            self.agent_model = agent_model
 
     def complete(self, result: dict) -> None:
         self.status = TaskStatus.COMPLETED
@@ -191,6 +210,7 @@ class Task:
             "claimed_at": self.claimed_at,
             "completed_at": self.completed_at,
             "error": self.error,
+            "agent_model": self.agent_model,
         }
 
     @classmethod
@@ -217,4 +237,5 @@ class Task:
             claimed_at=d.get("claimed_at"),
             completed_at=d.get("completed_at"),
             error=d.get("error"),
+            agent_model=d.get("agent_model"),
         )
