@@ -35,6 +35,7 @@ class TaskType(StrEnum):
     ANALYZE_VARIANT = "analyze_variant"
     CONSOLIDATE_TOPICS = "consolidate_topics"
     COMPILE_DOCUMENTS = "compile_documents"
+    DISTILL_CHUNK = "distill_chunk"
 
 
 class TaskStatus(StrEnum):

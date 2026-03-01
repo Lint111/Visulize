@@ -30,6 +30,7 @@ from visulize.server import (
     _handle_revert_task,
     _truncate_poll_response,
     _parse_batch_file,
+    _select_fields,
 )
 
 
@@ -526,6 +527,66 @@ class TestServerHandlers:
         assert len(parsed) == 1
         assert parsed[0]["task_id"] == "t1"
 
+    def test_export_reconstructs_sections_from_annotate_tasks(self, tmp_path):
+        """When compile_documents has no sections (pyramid path), export should
+        reconstruct them from completed annotate_section tasks."""
+        store = self._setup(tmp_path)
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        sections = [
+            Section(index=0, start=0.0, end=30.0, transcript="hello", keyframe_paths=["/f0.png"]),
+            Section(index=1, start=30.0, end=60.0, transcript="world", keyframe_paths=["/f1.png"]),
+        ]
+        store.save_manifest(job.id, sections, {"title": "Pyramid Test", "url": ""})
+
+        queue = WorkQueue(store)
+
+        # Create annotate_section tasks (completed) with per-section data
+        for i, sec in enumerate(sections):
+            at = queue.create_task(
+                job.id, TaskType.ANNOTATE_SECTION,
+                section_index=i,
+                context={
+                    "frame_paths": sec.keyframe_paths,
+                    "analysis": {"description": f"analysis {i}"},
+                    "summary": {"text": f"summary {i}"},
+                },
+            )
+            queue.claim(at.id, job.id)
+            queue.submit_result(at.id, job.id, result={
+                "section_title": f"Section {i}",
+                "key_techniques": [f"technique_{i}"],
+            })
+
+        # Create compile_documents task with distilled_chunks but NO sections (pyramid path)
+        cd = queue.create_task(
+            job.id, TaskType.COMPILE_DOCUMENTS,
+            context={
+                "video_meta": {"title": "Pyramid Test", "url": ""},
+                "summary": {"compiled_summary": "A summary"},
+                "abstract": {},
+                "skill": {},
+                "sections": [],
+                "distilled_chunks": [{"chunk_index": 0, "summary": "chunk 0"}],
+            },
+        )
+        queue.claim(cd.id, job.id)
+        queue.submit_result(cd.id, job.id, result={
+            "documents": {
+                "tutorial_guide": {"overview": "Pyramid overview"},
+                "skill_reference": {"skill_name": "PyramidSkill"},
+                "knowledge_base": {
+                    "core_principles": [{"name": "P1", "description": "d1"}]
+                },
+            },
+        })
+
+        result = _handle_export_artifacts(job.id, store)
+        knowledge_text = Path(result["files"]["summary"]).read_text()
+        # Verify sections were reconstructed — section titles from annotations appear
+        assert "Section 0" in knowledge_text
+        assert "Section 1" in knowledge_text
+
 
 def _make_frame(tmp_path, w=200, h=100):
     """Create a small test frame with a red square."""
@@ -565,3 +626,98 @@ class TestFrameOpTools:
         assert "output_path" in result
         assert Path(result["output_path"]).exists()
         assert result["operations_applied"] == 1
+
+
+class TestSelectFields:
+    """Tests for _select_fields and get_task with fields param."""
+
+    def test_select_top_level_fields(self):
+        task_dict = {
+            "id": "t1",
+            "type": "annotate_section",
+            "section_index": 0,
+            "status": "completed",
+            "context": {
+                "summary": {"text": "sum"},
+                "analysis": {"desc": "A", "frame_descriptions": [1, 2]},
+                "frame_paths": ["/a.png"],
+            },
+            "result": {"title": "T"},
+        }
+        filtered = _select_fields(task_dict, ["summary", "frame_paths"])
+        assert filtered["context"]["summary"] == {"text": "sum"}
+        assert filtered["context"]["frame_paths"] == ["/a.png"]
+        assert "analysis" not in filtered["context"]
+        # Core fields always included
+        assert filtered["id"] == "t1"
+        assert filtered["result"] == {"title": "T"}
+
+    def test_select_nested_fields(self):
+        task_dict = {
+            "id": "t1",
+            "type": "annotate_section",
+            "status": "completed",
+            "context": {
+                "analysis": {
+                    "description": "A",
+                    "frame_descriptions": [1, 2],
+                    "section_topic": "Topic",
+                },
+            },
+        }
+        filtered = _select_fields(task_dict, ["analysis.description", "analysis.section_topic"])
+        assert filtered["context"]["analysis"]["description"] == "A"
+        assert filtered["context"]["analysis"]["section_topic"] == "Topic"
+        assert "frame_descriptions" not in filtered["context"]["analysis"]
+
+    def test_select_missing_fields_graceful(self):
+        task_dict = {
+            "id": "t1",
+            "type": "test",
+            "status": "pending",
+            "context": {"summary": {"text": "x"}},
+        }
+        filtered = _select_fields(task_dict, ["nonexistent", "summary"])
+        assert filtered["context"]["summary"] == {"text": "x"}
+        assert "nonexistent" not in filtered["context"]
+
+    def test_handle_get_task_with_fields(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.ANNOTATE_SECTION, section_index=0,
+            context={
+                "frame_paths": ["/a.png", "/b.png"],
+                "analysis": {"description": "A", "frame_descriptions": [1, 2]},
+                "summary": {"text": "sum"},
+            },
+        )
+
+        # With fields — only get summary
+        result = _handle_get_task(t.id, job.id, store, fields=["summary"])
+        assert "summary" in result["context"]
+        assert "frame_paths" not in result["context"]
+        assert "analysis" not in result["context"]
+
+    def test_handle_get_task_without_fields_returns_full(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.ANNOTATE_SECTION, section_index=0,
+            context={
+                "frame_paths": ["/a.png"],
+                "analysis": {"description": "A"},
+                "summary": {"text": "sum"},
+            },
+        )
+
+        # Without fields — full payload
+        result = _handle_get_task(t.id, job.id, store)
+        assert result["context"]["frame_paths"] == ["/a.png"]
+        assert result["context"]["analysis"]["description"] == "A"
+        assert result["context"]["summary"]["text"] == "sum"
+

@@ -174,6 +174,9 @@ RESULT_SCHEMAS: dict[str, dict] = {
         "_description": "Synthesize all sections into a coherent overview.",
         "_prompt": (
             "Synthesize ALL section annotations into a coherent overview. "
+            "If your context contains 'distilled_chunks' instead of raw 'sections', "
+            "use the distilled chunks as your primary input — they are pre-condensed "
+            "summaries of section groups with key techniques and parameters preserved. "
             "WRITING RULES (strict): "
             "- Total length: 150-250 words MAX. "
             "- Use 2-3 SHORT paragraphs (3-4 sentences each). "
@@ -260,6 +263,9 @@ RESULT_SCHEMAS: dict[str, dict] = {
         "_description": "Extract both actionable skills AND tool-agnostic principles in one pass.",
         "_prompt": (
             "Produce BOTH a structured skill tree AND abstracted principles from the compiled summary. "
+            "If your context contains 'distilled_chunks' instead of raw 'sections', "
+            "use the distilled chunks as your primary input — they are pre-condensed "
+            "summaries of section groups with key techniques and parameters preserved. "
             "The 'skill' section should contain learnable capabilities with techniques. "
             "The 'abstract' section should contain tool-agnostic principles with evidence. "
             "Do NOT just describe — extract concrete, actionable knowledge. "
@@ -615,7 +621,58 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Final compilation stage. The server generates documents from "
             "the task context automatically. Return a simple acknowledgment."
         ),
+        "_prompt": (
+            "If your context contains 'distilled_chunks' instead of raw 'sections', "
+            "use the distilled chunks as your primary input — they are pre-condensed "
+            "summaries of section groups."
+        ),
         "status": "complete",
+    },
+    TaskType.DISTILL_CHUNK: {
+        "_description": "Condense a group of ~10 sections into a compact digest preserving key details.",
+        "_prompt": (
+            "You receive a group of consecutive sections from a longer video. "
+            "Your goal is to MERGE and CONDENSE them into a single compact digest "
+            "that preserves all concrete values (node names, parameter settings, "
+            "blend modes, numerical values) while reducing volume by ~80%. "
+            "RULES: "
+            "- Merge overlapping techniques across sections. "
+            "- Preserve exact parameter values and node names. "
+            "- Keep section_range accurate (first and last section_index). "
+            "- topics: list unique topics taught in this chunk. "
+            "- key_techniques: concrete technique names with parameters. "
+            "- node_graphs: summarize any node graph analyses (mermaid diagrams, connections). "
+            "- operation_sequences: summarize the operational workflow steps. "
+            "- condensed_narrative: 3-5 sentence narrative covering the chunk's progression."
+        ),
+        "chunk_index": 0,
+        "section_range": [0, 9],
+        "topics": ["Topic 1", "Topic 2"],
+        "key_techniques": [
+            {
+                "name": "Technique name",
+                "parameters": {"param": "value"},
+                "section_refs": [0, 1],
+            }
+        ],
+        "node_graphs": [
+            {
+                "section_index": 0,
+                "graph_title": "Graph title",
+                "graph_type": "geometry_nodes|shader_editor|other",
+                "key_nodes": ["Node A", "Node B"],
+                "data_flow_summary": "Brief description of data flow",
+            }
+        ],
+        "operation_sequences": [
+            {
+                "section_index": 0,
+                "sequence_name": "Sequence name",
+                "step_count": 5,
+                "key_operations": ["op_name_1", "op_name_2"],
+            }
+        ],
+        "condensed_narrative": "3-5 sentences covering what this chunk teaches and the progression.",
     },
 }
 

@@ -174,7 +174,19 @@ class TestTwoHourStreamStress:
             "merge_log": [],
         })
 
+        # With >20 sections, distill_chunk tasks spawn first (pyramid path)
         tasks = store.load_tasks(job.id)
+        distill_tasks = [t for t in tasks if t.type == TaskType.DISTILL_CHUNK]
+        if distill_tasks:
+            for dt in distill_tasks:
+                queue.claim(dt.id, job.id)
+                ci = dt.context.get("chunk_index", 0)
+                queue.submit_result(dt.id, job.id, result={
+                    "chunk_index": ci, "topics": [f"Topic_{ci}"],
+                    "condensed_narrative": f"Chunk {ci} summary",
+                })
+            tasks = store.load_tasks(job.id)
+
         cs = next(t for t in tasks if t.type == TaskType.COMPILE_SUMMARY)
         queue.claim(cs.id, job.id)
         queue.submit_result(cs.id, job.id, result={
@@ -270,7 +282,9 @@ class TestTwoHourStreamStress:
 
         # Expected task count per section: analyze + summarize + annotate + generate_variants + section_ops = 5
         # Plus global: consolidate_topics + compile_summary + extract_knowledge + consolidate_ops + compile_docs = 5
-        expected = n_sections * 5 + 5
+        # Plus pyramid distill_chunk tasks for >20 sections: ceil(24/10) = 3
+        n_distill = len([t for t in all_tasks if t.type == TaskType.DISTILL_CHUNK])
+        expected = n_sections * 5 + 5 + n_distill
         assert len(all_tasks) == expected, (
             f"Expected {expected} tasks, got {len(all_tasks)}"
         )

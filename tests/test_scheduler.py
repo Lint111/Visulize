@@ -3,7 +3,7 @@
 import pytest
 
 from visulize.work.queue import WorkQueue
-from visulize.work.scheduler import Scheduler, _redistribute_frames, _apply_frame_selection
+from visulize.work.scheduler import Scheduler, _redistribute_frames, _apply_frame_selection, _trim_section
 from visulize.work.models import Job, TaskType, TaskStatus, Section
 from visulize.storage import Storage
 
@@ -1470,3 +1470,351 @@ class TestSectionOperations:
         # Verify operation_clusters is in context
         clusters = co.context.get("operation_clusters", [])
         assert isinstance(clusters, list)
+
+
+class TestTrimSection:
+    """Tests for _trim_section field removal."""
+
+    def test_trim_compile_summary_removes_frame_data(self):
+        section = {
+            "section_index": 0,
+            "keyframe_paths": ["/a.png"],
+            "analysis": {
+                "description": "test",
+                "frame_descriptions": [{"d": "x"}],
+                "selected_frames": [{"frame_index": 0}],
+                "annotations": [{"type": "box"}],
+                "section_topic": "Topic",
+            },
+            "summary": {"text": "sum"},
+            "annotations": {"title": "T"},
+        }
+        trimmed = _trim_section(section, TaskType.COMPILE_SUMMARY)
+
+        # Fields that should be removed
+        assert "keyframe_paths" not in trimmed
+        assert "frame_descriptions" not in trimmed["analysis"]
+        assert "selected_frames" not in trimmed["analysis"]
+        assert "annotations" not in trimmed["analysis"]
+
+        # Fields that should be preserved
+        assert trimmed["analysis"]["description"] == "test"
+        assert trimmed["analysis"]["section_topic"] == "Topic"
+        assert trimmed["summary"]["text"] == "sum"
+        assert trimmed["annotations"]["title"] == "T"
+
+    def test_trim_compile_documents_keeps_keyframe_paths(self):
+        section = {
+            "section_index": 0,
+            "keyframe_paths": ["/a.png"],
+            "analysis": {
+                "frame_descriptions": [{"d": "x"}],
+                "selected_frames": [{"frame_index": 0}],
+                "annotations": [{"type": "box"}],
+            },
+        }
+        trimmed = _trim_section(section, TaskType.COMPILE_DOCUMENTS)
+
+        # COMPILE_DOCUMENTS keeps keyframe_paths but removes analysis sub-fields
+        assert "keyframe_paths" in trimmed
+        assert "frame_descriptions" not in trimmed["analysis"]
+        assert "selected_frames" not in trimmed["analysis"]
+
+    def test_trim_unknown_type_returns_unchanged(self):
+        section = {"section_index": 0, "keyframe_paths": ["/a.png"]}
+        trimmed = _trim_section(section, "unknown_type")
+        assert trimmed == section
+
+    def test_trim_missing_fields_no_error(self):
+        section = {"section_index": 0, "summary": {"text": "x"}}
+        trimmed = _trim_section(section, TaskType.COMPILE_SUMMARY)
+        assert trimmed["summary"]["text"] == "x"
+
+
+class TestBuildSectionsData:
+    """Tests for Scheduler._build_sections_data."""
+
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        return store, job, queue, scheduler
+
+    def test_basic_build(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create and complete annotate tasks
+        t = queue.create_task(
+            job.id, TaskType.ANNOTATE_SECTION, section_index=0,
+            context={
+                "frame_paths": ["/f.png"],
+                "analysis": {"description": "A"},
+                "summary": {"text": "S", "timestamp_range": [0, 10]},
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"title": "T"})
+
+        tasks = store.load_tasks(job.id)
+        annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED]
+        sections = scheduler._build_sections_data(annotate_tasks)
+
+        assert len(sections) == 1
+        assert sections[0]["section_index"] == 0
+        assert sections[0]["keyframe_paths"] == ["/f.png"]
+        assert sections[0]["analysis"]["description"] == "A"
+        assert sections[0]["annotations"]["title"] == "T"
+
+    def test_include_timestamp(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        t = queue.create_task(
+            job.id, TaskType.ANNOTATE_SECTION, section_index=0,
+            context={
+                "frame_paths": [],
+                "analysis": {},
+                "summary": {"text": "S", "timestamp_range": [5.0, 15.0]},
+            },
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={"title": "T"})
+
+        tasks = store.load_tasks(job.id)
+        annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED]
+
+        without_ts = scheduler._build_sections_data(annotate_tasks, include_timestamp=False)
+        assert "timestamp_range" not in without_ts[0]
+
+        with_ts = scheduler._build_sections_data(annotate_tasks, include_timestamp=True)
+        assert with_ts[0]["timestamp_range"] == [5.0, 15.0]
+
+
+class TestEnrichSections:
+    """Tests for Scheduler._enrich_sections."""
+
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        return store, job, queue, scheduler
+
+    def test_enrich_with_node_graph(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": []},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Shader", "mermaid": "graph LR; A-->B",
+        })
+
+        tasks = store.load_tasks(job.id)
+        sections = [{"section_index": 0, "analysis": {}}]
+        enriched = scheduler._enrich_sections(sections, tasks)
+
+        assert "node_graph" in enriched[0]
+        assert enriched[0]["node_graph"]["graph_title"] == "Shader"
+
+    def test_enrich_with_variant_findings(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        av = queue.create_task(
+            job.id, TaskType.ANALYZE_VARIANT, section_index=0,
+            context={"variant_type": "crop", "variant_path": "/v.png"},
+        )
+        queue.claim(av.id, job.id)
+        queue.submit_result(av.id, job.id, result={
+            "findings": {
+                "detail_notes": "Zoom of panel",
+                "techniques_observed": ["Voronoi Texture"],
+                "readable_text": ["Scale: 0.2"],
+                "ui_elements": [],
+            }
+        })
+
+        tasks = store.load_tasks(job.id)
+        sections = [{"section_index": 0}]
+        enriched = scheduler._enrich_sections(sections, tasks)
+
+        assert "variant_findings" in enriched[0]
+        assert len(enriched[0]["variant_findings"]) == 1
+
+    def test_enrich_with_section_operations(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        so = queue.create_task(
+            job.id, TaskType.EXTRACT_SECTION_OPERATIONS, section_index=0,
+            context={},
+        )
+        queue.claim(so.id, job.id)
+        queue.submit_result(so.id, job.id, result={
+            "operations": [
+                {"id": "op_001", "name": "add_node"},
+                {"id": "op_002", "name": "connect_nodes"},
+            ],
+            "sequence": {"name": "Build Graph", "steps": [{"op": "op_001"}, {"op": "op_002"}]},
+        })
+
+        tasks = store.load_tasks(job.id)
+        sections = [{"section_index": 0}]
+        enriched = scheduler._enrich_sections(sections, tasks)
+
+        assert "operations_digest" in enriched[0]
+        digest = enriched[0]["operations_digest"]
+        assert digest["operation_count"] == 2
+        assert "add_node" in digest["operation_names"]
+        assert digest["step_count"] == 2
+
+    def test_enrich_skips_incomplete_tasks(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": []},
+        )
+        # Leave task pending (not completed)
+
+        tasks = store.load_tasks(job.id)
+        sections = [{"section_index": 0}]
+        enriched = scheduler._enrich_sections(sections, tasks)
+
+        assert "node_graph" not in enriched[0]
+
+
+class TestPyramidDistillation:
+    """Tests for pyramid distillation (distill_chunk tasks)."""
+
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        return store, job, queue, scheduler
+
+    def test_compute_pyramid_groups_basic(self, tmp_path):
+        _, _, _, scheduler = self._setup(tmp_path)
+        groups = scheduler._compute_pyramid_groups(25)
+        assert groups == [(0, 9), (10, 19), (20, 24)]
+
+    def test_compute_pyramid_groups_exact_multiple(self, tmp_path):
+        _, _, _, scheduler = self._setup(tmp_path)
+        groups = scheduler._compute_pyramid_groups(20)
+        assert groups == [(0, 9), (10, 19)]
+
+    def test_compute_pyramid_groups_small(self, tmp_path):
+        _, _, _, scheduler = self._setup(tmp_path)
+        groups = scheduler._compute_pyramid_groups(5)
+        assert groups == [(0, 4)]
+
+    def test_distill_chunks_spawned_for_large_video(self, tmp_path):
+        """Videos with >20 sections should spawn distill_chunk tasks."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create 25 annotate_section tasks
+        for i in range(25):
+            t_af = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=i)
+            t_st = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=i)
+            queue.claim(t_af.id, job.id)
+            queue.submit_result(t_af.id, job.id, result={"analysis": f"A{i}"})
+            queue.claim(t_st.id, job.id)
+            queue.submit_result(t_st.id, job.id, result={"summary": f"S{i}"})
+
+        # Complete all annotate tasks
+        tasks = store.load_tasks(job.id)
+        for t in tasks:
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.PENDING:
+                queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"section_title": f"Section {t.section_index}"})
+
+        # Complete consolidate_topics
+        tasks = store.load_tasks(job.id)
+        ct = next((t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS), None)
+        assert ct is not None
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+
+        # Check that distill_chunk tasks were spawned instead of compile_summary
+        tasks = store.load_tasks(job.id)
+        distill_tasks = [t for t in tasks if t.type == TaskType.DISTILL_CHUNK]
+        compile_tasks = [t for t in tasks if t.type == TaskType.COMPILE_SUMMARY]
+
+        assert len(distill_tasks) == 3  # 25 sections / 10 = 3 chunks
+        assert len(compile_tasks) == 0  # Not spawned yet
+
+    def test_small_video_skips_distillation(self, tmp_path):
+        """Videos with <=20 sections should go direct to compile_summary."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create 5 annotate_section tasks
+        for i in range(5):
+            t_af = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=i)
+            t_st = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={}, section_index=i)
+            queue.claim(t_af.id, job.id)
+            queue.submit_result(t_af.id, job.id, result={"analysis": f"A{i}"})
+            queue.claim(t_st.id, job.id)
+            queue.submit_result(t_st.id, job.id, result={"summary": f"S{i}"})
+
+        # Complete all annotate tasks
+        tasks = store.load_tasks(job.id)
+        for t in tasks:
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.PENDING:
+                queue.claim(t.id, job.id)
+                queue.submit_result(t.id, job.id, result={"section_title": f"Section {t.section_index}"})
+
+        # Complete consolidate_topics
+        tasks = store.load_tasks(job.id)
+        ct = next((t for t in tasks if t.type == TaskType.CONSOLIDATE_TOPICS), None)
+        assert ct is not None
+        queue.claim(ct.id, job.id)
+        queue.submit_result(ct.id, job.id, result={"consolidated_index": {}, "merge_log": []})
+
+        # compile_summary should spawn directly (no distill_chunk)
+        tasks = store.load_tasks(job.id)
+        distill_tasks = [t for t in tasks if t.type == TaskType.DISTILL_CHUNK]
+        compile_tasks = [t for t in tasks if t.type == TaskType.COMPILE_SUMMARY]
+
+        assert len(distill_tasks) == 0
+        assert len(compile_tasks) == 1
+
+    def test_compile_from_distilled(self, tmp_path):
+        """After all distill_chunk tasks complete, compile_summary should spawn with distilled_chunks."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+
+        # Create distill_chunk tasks directly
+        dc1 = queue.create_task(
+            job.id, TaskType.DISTILL_CHUNK,
+            context={"chunk_index": 0, "sections": []},
+        )
+        dc2 = queue.create_task(
+            job.id, TaskType.DISTILL_CHUNK,
+            context={"chunk_index": 1, "sections": []},
+        )
+
+        # Complete first chunk — not all done yet, compile_summary should NOT spawn
+        queue.claim(dc1.id, job.id)
+        queue.submit_result(dc1.id, job.id, result={
+            "chunk_index": 0, "topics": ["T1"], "condensed_narrative": "Chunk 0",
+        })
+        tasks = store.load_tasks(job.id)
+        assert not any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+
+        # Complete second chunk — auto-cascade from queue.submit_result triggers compile_summary
+        queue.claim(dc2.id, job.id)
+        queue.submit_result(dc2.id, job.id, result={
+            "chunk_index": 1, "topics": ["T2"], "condensed_narrative": "Chunk 1",
+        })
+
+        # compile_summary should now exist with distilled_chunks
+        tasks = store.load_tasks(job.id)
+        cs = next((t for t in tasks if t.type == TaskType.COMPILE_SUMMARY), None)
+        assert cs is not None
+        assert "distilled_chunks" in cs.context
+        assert len(cs.context["distilled_chunks"]) == 2
+        assert cs.context["distilled_chunks"][0]["topics"] == ["T1"]

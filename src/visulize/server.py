@@ -283,7 +283,33 @@ def _handle_release_task(
         return {"status": "unclaimed", "task_id": task_id}
 
 
-def _handle_get_task(task_id: str, job_id: str, storage: Storage, compact: bool = False) -> dict:
+def _select_fields(task_dict: dict, fields: list[str]) -> dict:
+    """Return a task dict with only the requested context fields."""
+    result = {
+        k: task_dict[k]
+        for k in ("id", "type", "section_index", "status", "result_schema", "result")
+        if k in task_dict
+    }
+    ctx = task_dict.get("context", {})
+    if not isinstance(ctx, dict):
+        result["context"] = ctx
+        return result
+    filtered_ctx: dict = {}
+    for field in fields:
+        if "." in field:
+            parent, child = field.split(".", 1)
+            if parent in ctx and isinstance(ctx[parent], dict):
+                filtered_ctx.setdefault(parent, {})[child] = ctx[parent].get(child)
+        elif field in ctx:
+            filtered_ctx[field] = ctx[field]
+    result["context"] = filtered_ctx
+    return result
+
+
+def _handle_get_task(
+    task_id: str, job_id: str, storage: Storage,
+    compact: bool = False, fields: list[str] | None = None,
+) -> dict:
     queue = WorkQueue(storage)
     task = queue.get_task(task_id, job_id)
     if task is None:
@@ -295,7 +321,10 @@ def _handle_get_task(task_id: str, job_id: str, storage: Storage, compact: bool 
             "section_index": task.section_index,
             "status": task.status.value,
         }
-    return task.to_dict()
+    task_dict = task.to_dict()
+    if fields:
+        return _select_fields(task_dict, fields)
+    return task_dict
 
 
 def _handle_search_tasks(
@@ -344,6 +373,25 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
             )
             if result_ctx is not None:
                 ctx = result_ctx
+
+        # Reconstruct sections for export when pyramid path omitted them
+        if not ctx.get("sections"):
+            annotate_tasks = [
+                t for t in tasks
+                if t.type == TaskType.ANNOTATE_SECTION
+                and t.status == TaskStatus.COMPLETED
+            ]
+            if annotate_tasks:
+                sections_data = []
+                for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
+                    sections_data.append({
+                        "section_index": at.section_index,
+                        "keyframe_paths": at.context.get("frame_paths", []),
+                        "analysis": at.context.get("analysis"),
+                        "summary": at.context.get("summary"),
+                        "annotations": at.result,
+                    })
+                ctx["sections"] = sections_data
 
         # Load topic index for canonical technique mapping
         topic_idx = storage.load_topic_index(job_id)
@@ -663,15 +711,18 @@ async def fail_task(task_id: str, job_id: str, reason: str) -> dict:
 
 
 @mcp.tool()
-async def get_task(task_id: str, job_id: str, compact: bool = False) -> dict:
-    """Get full details of a specific task.
+async def get_task(task_id: str, job_id: str, compact: bool = False, fields: str = "") -> dict:
+    """Get full details of a specific task. Use fields param for selective context retrieval.
 
     Args:
         task_id: The task ID.
         job_id: The job ID.
         compact: If true, return only id/type/section_index/status (no context/result payloads).
+        fields: Comma-separated context field names (e.g. "summary,annotations.key_techniques").
+                When provided, only those context fields are returned (reduces payload size).
     """
-    return _handle_get_task(task_id, job_id, _get_storage(), compact=compact)
+    parsed_fields = [f.strip() for f in fields.split(",") if f.strip()] if fields else None
+    return _handle_get_task(task_id, job_id, _get_storage(), compact=compact, fields=parsed_fields)
 
 
 @mcp.tool()

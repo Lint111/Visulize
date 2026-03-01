@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from statistics import median
 
 from visulize.work.models import Task, TaskStatus
+
+
+def _payload_chars(obj: dict | list | None) -> int:
+    """Return character count of JSON-serialized payload, 0 if None/empty."""
+    if not obj:
+        return 0
+    try:
+        return len(json.dumps(obj, default=str))
+    except (TypeError, ValueError):
+        return 0
 
 
 def compute_pipeline_timing(tasks: list[Task]) -> dict:
@@ -48,14 +59,25 @@ def compute_pipeline_timing(tasks: list[Task]) -> dict:
     for t, dur in timed:
         tt = t.type.value if hasattr(t.type, "value") else str(t.type)
         if tt not in by_type:
-            by_type[tt] = {"durations": [], "models": {}}
+            by_type[tt] = {"durations": [], "models": {}, "context_chars": [], "result_chars": []}
         by_type[tt]["durations"].append(dur)
+        by_type[tt]["context_chars"].append(_payload_chars(t.context))
+        by_type[tt]["result_chars"].append(_payload_chars(t.result))
         model = t.agent_model or "unknown"
         by_type[tt]["models"][model] = by_type[tt]["models"].get(model, 0) + 1
+
+    total_context_chars = 0
+    total_result_chars = 0
 
     by_type_out = {}
     for tt, data in by_type.items():
         durs = sorted(data["durations"])
+        ctx_chars = data["context_chars"]
+        res_chars = data["result_chars"]
+        total_ctx = sum(ctx_chars)
+        total_res = sum(res_chars)
+        total_context_chars += total_ctx
+        total_result_chars += total_res
         by_type_out[tt] = {
             "count": len(durs),
             "min_seconds": durs[0],
@@ -63,6 +85,16 @@ def compute_pipeline_timing(tasks: list[Task]) -> dict:
             "max_seconds": durs[-1],
             "total_seconds": sum(durs),
             "models": data["models"],
+            "context_chars": {
+                "total": total_ctx,
+                "median": median(sorted(ctx_chars)),
+                "max": max(ctx_chars),
+            },
+            "result_chars": {
+                "total": total_res,
+                "median": median(sorted(res_chars)),
+                "max": max(res_chars),
+            },
         }
 
     # By model
@@ -81,6 +113,8 @@ def compute_pipeline_timing(tasks: list[Task]) -> dict:
         "total_wall_seconds": wall_seconds,
         "total_task_seconds": task_seconds,
         "parallelism_factor": round(parallelism, 2),
+        "total_context_chars": total_context_chars,
+        "total_result_chars": total_result_chars,
         "by_task_type": by_type_out,
         "by_model": by_model,
     }

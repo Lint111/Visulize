@@ -177,6 +177,7 @@ def _normalize_compile_documents_result(result: dict, context: dict) -> dict | N
         "abstract": knowledge if isinstance(knowledge, dict) and knowledge else context.get("abstract", {}),
         "skill": skill_ref if isinstance(skill_ref, dict) and skill_ref else context.get("skill", {}),
         "sections": context.get("sections", []),
+        "distilled_chunks": context.get("distilled_chunks"),
     }
 
 

@@ -73,10 +73,109 @@ def _redistribute_frames(sub_sections: list[dict], parent_frames: list[str]) -> 
             sub_sections[i]["frame_paths"] = [parent_frames[frame_idx]]
 
 
+_TRIM_RULES: dict[str, set[str]] = {
+    TaskType.COMPILE_SUMMARY: {
+        "analysis.frame_descriptions", "analysis.selected_frames",
+        "analysis.annotations", "keyframe_paths",
+    },
+    TaskType.EXTRACT_KNOWLEDGE: {
+        "analysis.frame_descriptions", "analysis.selected_frames",
+        "analysis.annotations", "keyframe_paths",
+    },
+    TaskType.COMPILE_DOCUMENTS: {
+        "analysis.frame_descriptions", "analysis.selected_frames",
+        "analysis.annotations",
+    },
+    TaskType.DISTILL_CHUNK: {
+        "analysis.frame_descriptions", "analysis.selected_frames",
+        "analysis.annotations", "keyframe_paths",
+    },
+}
+
+
+def _trim_section(section: dict, task_type: str) -> dict:
+    """Remove unnecessary fields from a section dict based on the consuming task type."""
+    rules = _TRIM_RULES.get(task_type)
+    if not rules:
+        return section
+    result = dict(section)
+    for rule in rules:
+        if "." in rule:
+            parent, child = rule.split(".", 1)
+            if parent in result and isinstance(result[parent], dict):
+                result[parent] = {k: v for k, v in result[parent].items() if k != child}
+        else:
+            result.pop(rule, None)
+    return result
+
+
 class Scheduler:
     def __init__(self, queue: WorkQueue, storage: Storage):
         self._queue = queue
         self._storage = storage
+
+    def _build_sections_data(
+        self, annotate_tasks: list[Task], include_timestamp: bool = False,
+    ) -> list[dict]:
+        """Build sections_data list from completed annotate_section tasks."""
+        sections = []
+        for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
+            entry = {
+                "section_index": at.section_index,
+                "keyframe_paths": at.context.get("frame_paths", []),
+                "analysis": at.context.get("analysis"),
+                "summary": at.context.get("summary"),
+                "annotations": at.result,
+            }
+            if include_timestamp:
+                summary = at.context.get("summary")
+                if isinstance(summary, dict):
+                    entry["timestamp_range"] = summary.get("timestamp_range")
+            sections.append(entry)
+        return sections
+
+    def _enrich_sections(self, sections_data: list[dict], tasks: list[Task]) -> list[dict]:
+        """Merge node_graph, variant, and section_operations digests into sections."""
+        node_graphs: dict[int, dict] = {}
+        variants_by_section: dict[int, list[dict]] = {}
+        section_ops: dict[int, dict] = {}
+
+        for t in tasks:
+            if t.status != TaskStatus.COMPLETED or not t.result:
+                continue
+            si = t.section_index
+            if si is None:
+                continue
+            if t.type == TaskType.ANALYZE_NODE_GRAPH:
+                node_graphs[si] = t.result
+            elif t.type == TaskType.ANALYZE_VARIANT:
+                variants_by_section.setdefault(si, []).append({
+                    "variant_type": t.context.get("variant_type", ""),
+                    "description": t.result.get("description", t.result.get("findings", {}).get("detail_notes", "")),
+                    "key_observations": t.result.get("key_observations", t.result.get("findings", {}).get("techniques_observed", [])),
+                })
+            elif t.type == TaskType.EXTRACT_SECTION_OPERATIONS:
+                ops = t.result.get("operations", [])
+                seq = t.result.get("sequence", {})
+                section_ops[si] = {
+                    "operation_count": len(ops),
+                    "operation_names": [o.get("name", "") for o in ops[:10]],
+                    "sequence_name": seq.get("name", ""),
+                    "step_count": len(seq.get("steps", [])),
+                }
+
+        enriched = []
+        for s in sections_data:
+            si = s.get("section_index")
+            entry = dict(s)
+            if si in node_graphs:
+                entry["node_graph"] = node_graphs[si]
+            if si in variants_by_section:
+                entry["variant_findings"] = variants_by_section[si]
+            if si in section_ops:
+                entry["operations_digest"] = section_ops[si]
+            enriched.append(entry)
+        return enriched
 
     def _update_topic_index(self, job_id: str, completed_task: Task) -> None:
         """Update the per-job topic index with techniques from the completed task."""
@@ -266,6 +365,8 @@ class Scheduler:
             pass
         elif fresh.type == TaskType.CONSOLIDATE_TOPICS:
             spawned.extend(self._try_spawn_compile_from_consolidation(job_id, tasks))
+        elif fresh.type == TaskType.DISTILL_CHUNK:
+            spawned.extend(self._try_spawn_compile_from_distilled(job_id, tasks))
         elif fresh.type == TaskType.COMPILE_SUMMARY:
             spawned.extend(self._try_spawn_extract_knowledge(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_SECTION_OPERATIONS:
@@ -484,15 +585,7 @@ class Scheduler:
         already_compiling = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
 
         if all_done and not already_consolidating and not already_compiling:
-            sections_data = []
-            for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
-                sections_data.append({
-                    "section_index": at.section_index,
-                    "keyframe_paths": at.context.get("frame_paths", []),
-                    "analysis": at.context.get("analysis"),
-                    "summary": at.context.get("summary"),
-                    "annotations": at.result,
-                })
+            sections_data = self._build_sections_data(annotate_tasks)
 
             # Update manifest with enriched section data now that all
             # sections have been analyzed, summarized, and annotated.
@@ -555,19 +648,20 @@ class Scheduler:
                 idx._counter += 1
             self._storage.save_topic_index(job_id, idx)
 
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_data = []
-        for at in annotate_tasks:
-            sections_data.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-                "annotations": at.result,
-            })
+        annotate_tasks = [
+            t for t in tasks
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+        ]
+
+        # Pyramid path: for >20 sections, spawn distill_chunk tasks
+        # instead of feeding all sections directly to compile_summary.
+        already_distilling = any(t.type == TaskType.DISTILL_CHUNK for t in tasks)
+        if len(annotate_tasks) > 20 and not already_distilling:
+            return self._spawn_distill_chunks(job_id, tasks, annotate_tasks, ct_task)
+
+        sections_data = self._build_sections_data(annotate_tasks)
+        sections_data = self._enrich_sections(sections_data, tasks)
+        sections_data = [_trim_section(s, TaskType.COMPILE_SUMMARY) for s in sections_data]
 
         topic_idx = self._storage.load_topic_index(job_id)
         known_topics = topic_idx.to_compact_list() if topic_idx else []
@@ -578,6 +672,75 @@ class Scheduler:
             depends_on=dep_ids,
             context={
                 "sections": sections_data,
+                "known_topics": known_topics,
+            },
+        )
+        return [task]
+
+    def _compute_pyramid_groups(self, total_sections: int, chunk_size: int = 10) -> list[tuple[int, int]]:
+        """Compute (start, end) index pairs for pyramid distillation chunks."""
+        groups = []
+        for start in range(0, total_sections, chunk_size):
+            end = min(start + chunk_size - 1, total_sections - 1)
+            groups.append((start, end))
+        return groups
+
+    def _spawn_distill_chunks(
+        self, job_id: str, tasks: list[Task],
+        annotate_tasks: list[Task], ct_task: Task,
+    ) -> list[Task]:
+        """Spawn distill_chunk tasks for groups of ~10 sections."""
+        sorted_annotate = sorted(annotate_tasks, key=lambda t: t.section_index or 0)
+        groups = self._compute_pyramid_groups(len(sorted_annotate))
+
+        topic_idx = self._storage.load_topic_index(job_id)
+        known_topics = topic_idx.to_compact_list() if topic_idx else []
+
+        created = []
+        for chunk_idx, (start, end) in enumerate(groups):
+            chunk_tasks = sorted_annotate[start:end + 1]
+            sections_data = self._build_sections_data(chunk_tasks)
+            sections_data = self._enrich_sections(sections_data, tasks)
+            sections_data = [_trim_section(s, TaskType.DISTILL_CHUNK) for s in sections_data]
+
+            dep_ids = [ct_task.id]
+            task = self._queue.create_task(
+                job_id, TaskType.DISTILL_CHUNK,
+                depends_on=dep_ids,
+                context={
+                    "chunk_index": chunk_idx,
+                    "sections": sections_data,
+                    "known_topics": known_topics,
+                },
+            )
+            created.append(task)
+        return created
+
+    def _try_spawn_compile_from_distilled(self, job_id: str, tasks: list[Task]) -> list[Task]:
+        """Spawn compile_summary after ALL distill_chunk tasks complete."""
+        already_exists = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
+        if already_exists:
+            return []
+
+        distill_tasks = [t for t in tasks if t.type == TaskType.DISTILL_CHUNK]
+        if not distill_tasks:
+            return []
+        if not all(t.status == TaskStatus.COMPLETED for t in distill_tasks):
+            return []
+
+        distilled_chunks = []
+        for dt in sorted(distill_tasks, key=lambda t: (t.context.get("chunk_index", 0))):
+            distilled_chunks.append(dt.result)
+
+        topic_idx = self._storage.load_topic_index(job_id)
+        known_topics = topic_idx.to_compact_list() if topic_idx else []
+
+        dep_ids = [t.id for t in distill_tasks]
+        task = self._queue.create_task(
+            job_id, TaskType.COMPILE_SUMMARY,
+            depends_on=dep_ids,
+            context={
+                "distilled_chunks": distilled_chunks,
                 "known_topics": known_topics,
             },
         )
@@ -620,30 +783,33 @@ class Scheduler:
         if not compile_task:
             return []
 
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_with_evidence = []
-        for at in annotate_tasks:
-            sections_with_evidence.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "timestamp_range": at.context.get("summary", {}).get("timestamp_range"),
-                "annotations": at.result,
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-            })
+        # Use distilled chunks if available (pyramid path)
+        distill_tasks = [
+            t for t in tasks
+            if t.type == TaskType.DISTILL_CHUNK and t.status == TaskStatus.COMPLETED
+        ]
+        context: dict = {
+            "summary": compile_task.result,
+            "video_meta": (self._storage.load_manifest(job_id) or {}).get("video_meta", {}),
+        }
+        if distill_tasks:
+            context["distilled_chunks"] = [
+                dt.result for dt in sorted(distill_tasks, key=lambda t: t.context.get("chunk_index", 0))
+            ]
+        else:
+            annotate_tasks = [
+                t for t in tasks
+                if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+            ]
+            sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True)
+            sections_data = self._enrich_sections(sections_data, tasks)
+            sections_data = [_trim_section(s, TaskType.EXTRACT_KNOWLEDGE) for s in sections_data]
+            context["sections"] = sections_data
 
-        manifest = self._storage.load_manifest(job_id) or {}
         task = self._queue.create_task(
             job_id, TaskType.EXTRACT_KNOWLEDGE,
             depends_on=[compile_task.id],
-            context={
-                "summary": compile_task.result,
-                "sections": sections_with_evidence,
-                "video_meta": manifest.get("video_meta", {}),
-            },
+            context=context,
         )
         return [task]
 
@@ -667,19 +833,11 @@ class Scheduler:
             return []
 
         ek_result = ek_task.result or {}
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_with_evidence = []
-        for at in annotate_tasks:
-            sections_with_evidence.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "annotations": at.result,
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-            })
+        annotate_tasks = [
+            t for t in tasks
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+        ]
+        sections_data = self._build_sections_data(annotate_tasks)
 
         task = self._queue.create_task(
             job_id, TaskType.EXTRACT_OPERATIONS,
@@ -687,7 +845,7 @@ class Scheduler:
             context={
                 "skill": ek_result.get("skill", {}),
                 "abstract": ek_result.get("abstract", {}),
-                "sections": sections_with_evidence,
+                "sections": sections_data,
             },
         )
         return [task]
@@ -714,32 +872,37 @@ class Scheduler:
         )
         ek_result = ek_task.result or {} if ek_task else {}
 
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_data = []
-        for at in annotate_tasks:
-            sections_data.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-                "annotations": at.result,
-            })
+        context: dict = {
+            "abstract": ek_result.get("abstract", {}),
+            "skill": ek_result.get("skill", {}),
+            "operations": eo_task.result or {},
+            "summary": compile_task.result if compile_task else {},
+            "video_meta": (self._storage.load_manifest(job_id) or {}).get("video_meta", {}),
+        }
 
-        manifest = self._storage.load_manifest(job_id) or {}
+        # Use distilled chunks if available (pyramid path)
+        distill_tasks = [
+            t for t in tasks
+            if t.type == TaskType.DISTILL_CHUNK and t.status == TaskStatus.COMPLETED
+        ]
+        if distill_tasks:
+            context["distilled_chunks"] = [
+                dt.result for dt in sorted(distill_tasks, key=lambda t: t.context.get("chunk_index", 0))
+            ]
+        else:
+            annotate_tasks = [
+                t for t in tasks
+                if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+            ]
+            sections_data = self._build_sections_data(annotate_tasks)
+            sections_data = self._enrich_sections(sections_data, tasks)
+            sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
+            context["sections"] = sections_data
+
         task = self._queue.create_task(
             job_id, TaskType.COMPILE_DOCUMENTS,
             depends_on=[eo_task.id],
-            context={
-                "abstract": ek_result.get("abstract", {}),
-                "skill": ek_result.get("skill", {}),
-                "operations": eo_task.result or {},
-                "summary": compile_task.result if compile_task else {},
-                "sections": sections_data,
-                "video_meta": manifest.get("video_meta", {}),
-            },
+            context=context,
         )
         return [task]
 
@@ -845,32 +1008,37 @@ class Scheduler:
         )
         ek_result = ek_task.result or {} if ek_task else {}
 
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_data = []
-        for at in annotate_tasks:
-            sections_data.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-                "annotations": at.result,
-            })
+        context: dict = {
+            "abstract": ek_result.get("abstract", {}),
+            "skill": ek_result.get("skill", {}),
+            "operations": co_task.result or {},
+            "summary": compile_task.result if compile_task else {},
+            "video_meta": (self._storage.load_manifest(job_id) or {}).get("video_meta", {}),
+        }
 
-        manifest = self._storage.load_manifest(job_id) or {}
+        # Use distilled chunks if available (pyramid path)
+        distill_tasks = [
+            t for t in tasks
+            if t.type == TaskType.DISTILL_CHUNK and t.status == TaskStatus.COMPLETED
+        ]
+        if distill_tasks:
+            context["distilled_chunks"] = [
+                dt.result for dt in sorted(distill_tasks, key=lambda t: t.context.get("chunk_index", 0))
+            ]
+        else:
+            annotate_tasks = [
+                t for t in tasks
+                if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+            ]
+            sections_data = self._build_sections_data(annotate_tasks)
+            sections_data = self._enrich_sections(sections_data, tasks)
+            sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
+            context["sections"] = sections_data
+
         task = self._queue.create_task(
             job_id, TaskType.COMPILE_DOCUMENTS,
             depends_on=[co_task.id],
-            context={
-                "abstract": ek_result.get("abstract", {}),
-                "skill": ek_result.get("skill", {}),
-                "operations": co_task.result or {},
-                "summary": compile_task.result if compile_task else {},
-                "sections": sections_data,
-                "video_meta": manifest.get("video_meta", {}),
-            },
+            context=context,
         )
         return [task]
 
@@ -887,20 +1055,11 @@ class Scheduler:
             return []
 
         # Gather all section annotations for evidence linking
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_with_evidence = []
-        for at in annotate_tasks:
-            sections_with_evidence.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "timestamp_range": at.context.get("summary", {}).get("timestamp_range"),
-                "annotations": at.result,
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-            })
+        annotate_tasks = [
+            t for t in tasks
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+        ]
+        sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True)
 
         manifest = self._storage.load_manifest(job_id) or {}
         task = self._queue.create_task(
@@ -908,7 +1067,7 @@ class Scheduler:
             depends_on=[extract_task.id],
             context={
                 "skill": extract_task.result,
-                "sections": sections_with_evidence,
+                "sections": sections_data,
                 "video_meta": manifest.get("video_meta", {}),
             },
         )
@@ -935,19 +1094,13 @@ class Scheduler:
             None,
         )
 
-        annotate_tasks = sorted(
-            [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED],
-            key=lambda t: t.section_index or 0,
-        )
-        sections_data = []
-        for at in annotate_tasks:
-            sections_data.append({
-                "section_index": at.section_index,
-                "keyframe_paths": at.context.get("frame_paths", []),
-                "analysis": at.context.get("analysis"),
-                "summary": at.context.get("summary"),
-                "annotations": at.result,
-            })
+        annotate_tasks = [
+            t for t in tasks
+            if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
+        ]
+        sections_data = self._build_sections_data(annotate_tasks)
+        sections_data = self._enrich_sections(sections_data, tasks)
+        sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
 
         manifest = self._storage.load_manifest(job_id) or {}
         task = self._queue.create_task(
