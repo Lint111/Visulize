@@ -1,5 +1,6 @@
 """Tests for document compilation."""
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1484,3 +1485,25 @@ class TestDuplicateTimestampRegression:
         ts_matches = re.findall(r"\d+:\d+", heading)
         # A range has 2 timestamps (start, end) — should be exactly 2, not 4
         assert len(ts_matches) == 2, f"Expected 2 timestamp parts, got {len(ts_matches)} in: {heading}"
+
+
+class TestRelativePathPortability:
+    def test_relative_input_resolves_through_job_dir(self, tmp_path):
+        """Relative path like 'sections/000/keyframes/f.png' should resolve correctly."""
+        job_dir = tmp_path / "job"
+        (job_dir / "sections" / "000" / "keyframes").mkdir(parents=True)
+        (job_dir / "sections" / "000" / "keyframes" / "f.png").touch()
+        output_dir = job_dir / "output"
+        output_dir.mkdir()
+        result = _relative_path("sections/000/keyframes/f.png", output_dir)
+        assert result == os.path.join("..", "sections", "000", "keyframes", "f.png")
+
+    def test_no_data_dir_in_relative_path(self, tmp_path):
+        """Relative frame paths should never produce ../data/ references."""
+        job_dir = tmp_path / "job"
+        (job_dir / "sections" / "000" / "keyframes").mkdir(parents=True)
+        (job_dir / "sections" / "000" / "keyframes" / "f.png").touch()
+        output_dir = job_dir / "output"
+        output_dir.mkdir()
+        result = _relative_path("sections/000/keyframes/f.png", output_dir)
+        assert "../data/" not in result

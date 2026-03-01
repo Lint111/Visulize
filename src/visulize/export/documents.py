@@ -637,16 +637,14 @@ def _file_content_hash(frame_path: str, output_dir: Path) -> str:
 def _relative_path(frame_path: str, output_dir: Path) -> str:
     """Convert a frame path to relative from the output directory.
 
-    Re-roots absolute paths through the current job directory to handle
-    renamed directories.  Relative paths (already resolved by an earlier
-    call to ``_resolve_frame_path``) are used as-is.
+    Always resolves through the job directory (output_dir's parent) so that
+    both absolute and relative input paths produce correct ``../sections/…``
+    references.
     """
-    p = Path(frame_path)
-    if p.is_absolute():
-        job_dir = output_dir.parent
-        frame_path = _resolve_frame_path(frame_path, job_dir)
+    job_dir = output_dir.parent
+    resolved = _resolve_frame_path(frame_path, job_dir)
     try:
-        return os.path.relpath(frame_path, output_dir)
+        return os.path.relpath(resolved, output_dir)
     except ValueError:
         return frame_path
 
