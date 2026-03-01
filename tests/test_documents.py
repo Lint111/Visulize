@@ -25,6 +25,7 @@ from visulize.export.documents import (
     _timestamp_label,
     _get_summary_text,
     _strip_trailing_timestamp,
+    _compute_section_quality,
 )
 
 
@@ -641,6 +642,7 @@ class TestCompileKnowledgeDoc:
                 {
                     "section_index": 0,
                     "keyframe_paths": ["/fake/f0.png", "/fake/f1.png"],
+                    "annotations": {"key_techniques": ["Frame Test Technique"]},
                     "analysis": {},
                     "summary": {},
                 },
@@ -888,6 +890,7 @@ class TestUnwrapSummary:
                 {
                     "section_index": 0,
                     "keyframe_paths": [],
+                    "annotations": {"key_techniques": ["Node Setup"]},
                     "analysis": {},
                     "summary": {
                         "summary": {
@@ -1149,6 +1152,7 @@ class TestContentHashDedup:
                         str(sec_dir / "frame_001.png"),
                         str(sec_dir / "frame_002.png"),
                     ],
+                    "annotations": {"key_techniques": ["Geometry Nodes"]},
                     "analysis": {"section_topic": "Geometry Nodes Setup"},
                     "summary": {"summary": "Setting up the node graph"},
                 },
@@ -1534,3 +1538,60 @@ class TestRelativePathPortability:
         output_dir.mkdir()
         result = _relative_path("sections/000/keyframes/f.png", output_dir)
         assert "../data/" not in result
+
+
+class TestSectionQuality:
+    def test_high_quality(self):
+        section = {
+            "analysis": {"analysis": {
+                "techniques_observed": ["A", "B", "C"],
+                "annotations": [{"frame_index": 0}],
+            }},
+            "annotations": {"key_techniques": ["A", "B", "C"]},
+            "summary": {"summary": {"text": "A detailed summary " * 10}},
+        }
+        q = _compute_section_quality(section, node_graphs={0: {}})
+        assert q["quality_tier"] == "high"
+
+    def test_medium_quality(self):
+        section = {
+            "annotations": {"key_techniques": ["A"]},
+            "summary": {"summary": {"text": "Short."}},
+        }
+        q = _compute_section_quality(section, node_graphs={})
+        assert q["quality_tier"] == "medium"
+
+    def test_low_quality(self):
+        section = {"section_index": 5}
+        q = _compute_section_quality(section, node_graphs={})
+        assert q["quality_tier"] == "low"
+
+
+class TestBriefSectionsAppendix:
+    def test_low_quality_sections_in_appendix(self, tmp_path):
+        """Low-quality sections should appear under Brief Sections, not Detailed Sections."""
+        context = _make_rich_context()
+        context["sections"] = [
+            {
+                "section_index": 0,
+                "annotations": {"section_title": "Rich Section", "key_techniques": ["A", "B", "C"]},
+                "analysis": {"analysis": {"techniques_observed": ["A", "B", "C"]}},
+                "summary": {"summary": {"text": "Detailed explanation of techniques.", "timestamp_range": [0, 30]}},
+                "timestamp_range": [0, 30],
+            },
+            {
+                "section_index": 1,
+                "annotations": {"section_title": "Sparse Section"},
+                "timestamp_range": [30, 60],
+            },
+        ]
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Brief Sections" in text
+        # Rich section should be in detailed, sparse in brief
+        detailed_idx = text.index("## Detailed Sections")
+        brief_idx = text.index("## Brief Sections")
+        rich_idx = text.index("### Rich Section")
+        sparse_idx = text.index("### Sparse Section")
+        assert rich_idx > detailed_idx and rich_idx < brief_idx
+        assert sparse_idx > brief_idx

@@ -550,6 +550,38 @@ def _is_nontechnical_section(section: dict) -> bool:
     return False
 
 
+def _compute_section_quality(section: dict, node_graphs: dict) -> dict:
+    """Score a section's data richness and assign a quality tier.
+
+    Returns a dict with ``quality_tier`` ("high" / "medium" / "low") and
+    supporting metrics.
+    """
+    techniques = _merge_techniques(section)
+    idx = section.get("section_index", 0)
+    has_ng = idx in node_graphs
+    analysis = _unwrap_analysis(section)
+    annotations = analysis.get("annotations", [])
+    if not isinstance(annotations, list):
+        annotations = []
+    summary_text = _get_summary_text(section)
+
+    score = (
+        min(len(techniques), 3)
+        + (2 if has_ng else 0)
+        + (1 if annotations else 0)
+        + (1 if len(summary_text) > 50 else 0)
+    )
+    tier = "high" if score >= 4 else ("medium" if score >= 1 else "low")
+
+    return {
+        "techniques_count": len(techniques),
+        "has_node_graph": has_ng,
+        "annotation_count": len(annotations),
+        "quality_tier": tier,
+        "quality_score": score,
+    }
+
+
 def _fuzzy_dedup_techniques(techniques: list[str]) -> list[str]:
     """Remove near-duplicate techniques using normalized prefix matching.
 
@@ -834,72 +866,98 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             lines.append("")
 
     # -- Sections with evidence ------------------------------------------
+    node_graphs = context.get("node_graphs", {})
     if sections:
-        lines.append("## Detailed Sections")
-        lines.append("")
+        # Classify sections by quality tier
+        detailed_sections = []
+        brief_sections = []
         for section in sections:
-            # Skip non-technical sections (intro, outro, social links)
             if _is_nontechnical_section(section):
                 continue
-            idx = section.get("section_index", 0)
-            sec_title = _strip_trailing_timestamp(_section_title(section))
-            ts_label = _timestamp_label(section)
-            heading = f"### {sec_title}"
-            if ts_label:
-                heading += f" ({ts_label})"
-            lines.append(heading)
+            quality = _compute_section_quality(section, node_graphs)
+            if quality["quality_tier"] == "low":
+                brief_sections.append(section)
+            else:
+                detailed_sections.append(section)
+
+        if detailed_sections:
+            lines.append("## Detailed Sections")
             lines.append("")
-
-            # Section summary — truncated to 2 sentences for scannability
-            summary_text = _strip_step_prefix(_get_summary_text(section))
-            if summary_text:
-                lines.append(_truncate_sentences(summary_text, max_sentences=2))
+            for section in detailed_sections:
+                idx = section.get("section_index", 0)
+                sec_title = _strip_trailing_timestamp(_section_title(section))
+                ts_label = _timestamp_label(section)
+                heading = f"### {sec_title}"
+                if ts_label:
+                    heading += f" ({ts_label})"
+                lines.append(heading)
                 lines.append("")
 
-            # Key points — compact bullet list
-            sec_summary = _unwrap_summary(section)
-            key_points = sec_summary.get("key_points", [])
-            if key_points:
-                for kp in key_points:
-                    lines.append(f"- {kp}")
-                lines.append("")
+                # Section summary — truncated to 2 sentences for scannability
+                summary_text = _strip_step_prefix(_get_summary_text(section))
+                if summary_text:
+                    lines.append(_truncate_sentences(summary_text, max_sentences=2))
+                    lines.append("")
 
-            # Merged techniques (exact + fuzzy dedup)
-            techniques = _fuzzy_dedup_techniques(
-                _merge_techniques(section, topic_index=topic_index)
-            )
-            if techniques:
-                lines.append("**Techniques:**")
-                lines.append("")
-                for t in techniques:
-                    lines.append(f"- {t}")
-                lines.append("")
+                # Key points — compact bullet list
+                sec_summary = _unwrap_summary(section)
+                key_points = sec_summary.get("key_points", [])
+                if key_points:
+                    for kp in key_points:
+                        lines.append(f"- {kp}")
+                    lines.append("")
 
-            # Frame references — relative paths, content-hash dedup
-            key = f"S{idx}"
-            frames = frame_map.get(key, [])
-            seen_hashes: set[str] = set()
-            frame_count = 0
-            for j, fpath in enumerate(frames):
-                rel = _relative_path(fpath, output_dir)
-                content_hash = _file_content_hash(fpath, output_dir)
-                if content_hash in seen_hashes:
-                    continue  # skip byte-identical frames
-                seen_hashes.add(content_hash)
-                alt = f"{sec_title} - frame {frame_count}"
-                lines.append(f"![{alt}]({rel})")
-                frame_count += 1
-            if frames:
-                lines.append("")
+                # Merged techniques (exact + fuzzy dedup)
+                techniques = _fuzzy_dedup_techniques(
+                    _merge_techniques(section, topic_index=topic_index)
+                )
+                if techniques:
+                    lines.append("**Techniques:**")
+                    lines.append("")
+                    for t in techniques:
+                        lines.append(f"- {t}")
+                    lines.append("")
 
-            # Reference node graph diagram if available (full diagram in appendix)
-            node_graphs = context.get("node_graphs", {})
-            ng_data = node_graphs.get(idx)
-            if ng_data:
-                ng = _normalize_node_graph(ng_data)
-                graph_title = ng["graph_title"]
-                if ng["mermaid"]:
-                    lines.append(f"*See [Node Graph: {graph_title}](#node-graph-diagrams) below.*")
+                # Frame references — relative paths, content-hash dedup
+                key = f"S{idx}"
+                frames = frame_map.get(key, [])
+                seen_hashes: set[str] = set()
+                frame_count = 0
+                for j, fpath in enumerate(frames):
+                    rel = _relative_path(fpath, output_dir)
+                    content_hash = _file_content_hash(fpath, output_dir)
+                    if content_hash in seen_hashes:
+                        continue  # skip byte-identical frames
+                    seen_hashes.add(content_hash)
+                    alt = f"{sec_title} - frame {frame_count}"
+                    lines.append(f"![{alt}]({rel})")
+                    frame_count += 1
+                if frames:
+                    lines.append("")
+
+                # Reference node graph diagram if available (full diagram in appendix)
+                ng_data = node_graphs.get(idx)
+                if ng_data:
+                    ng = _normalize_node_graph(ng_data)
+                    graph_title = ng["graph_title"]
+                    if ng["mermaid"]:
+                        lines.append(f"*See [Node Graph: {graph_title}](#node-graph-diagrams) below.*")
+                        lines.append("")
+
+        if brief_sections:
+            lines.append("## Brief Sections")
+            lines.append("")
+            for section in brief_sections:
+                sec_title = _strip_trailing_timestamp(_section_title(section))
+                ts_label = _timestamp_label(section)
+                heading = f"### {sec_title}"
+                if ts_label:
+                    heading += f" ({ts_label})"
+                lines.append(heading)
+                lines.append("")
+                summary_text = _strip_step_prefix(_get_summary_text(section))
+                if summary_text:
+                    lines.append(_truncate_sentences(summary_text, max_sentences=2))
                     lines.append("")
 
     # -- Collected Node Graph Diagrams -----------------------------------
