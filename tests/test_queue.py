@@ -145,3 +145,37 @@ class TestWorkQueue:
         queue.claim(t.id, job.id, agent_model="sonnet")
         reloaded = queue.get_task(t.id, job.id)
         assert reloaded.agent_model == "sonnet"
+
+    def test_handle_claim_task_passes_agent_model(self, tmp_path):
+        """Verify _handle_claim_task passes agent_model through."""
+        from visulize.server import _handle_claim_task
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        result = _handle_claim_task(t.id, job.id, store, agent_model="haiku")
+        assert result["agent_model"] == "haiku"
+
+    def test_handle_batch_claim_passes_agent_model(self, tmp_path):
+        """Verify _handle_batch_claim passes agent_model through."""
+        from visulize.server import _handle_batch_claim
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        result = _handle_batch_claim([t.id], job.id, store, agent_model="opus")
+        assert result[0]["agent_model"] == "opus"
+
+    def test_handle_poll_and_claim_passes_agent_model(self, tmp_path):
+        """Verify _handle_poll_and_claim passes agent_model through."""
+        from visulize.server import _handle_poll_and_claim
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        result = _handle_poll_and_claim(job.id, 5, store, agent_model="sonnet")
+        assert len(result["tasks"]) == 1
+        assert result["tasks"][0]["agent_model"] == "sonnet"

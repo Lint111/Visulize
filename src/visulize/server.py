@@ -115,10 +115,10 @@ def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool =
     return {"tasks": task_list, "groups": groups}
 
 
-def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: bool = False) -> dict:
+def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: bool = False, agent_model: str | None = None) -> dict:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
-        task = queue.claim(task_id, job_id)
+        task = queue.claim(task_id, job_id, agent_model=agent_model)
         if compact:
             return {
                 "id": task.id,
@@ -129,10 +129,10 @@ def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: boo
         return task.to_dict()
 
 
-def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage, compact: bool = False) -> list[dict]:
+def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage, compact: bool = False, agent_model: str | None = None) -> list[dict]:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
-        claimed = queue.batch_claim(task_ids, job_id)
+        claimed = queue.batch_claim(task_ids, job_id, agent_model=agent_model)
         if compact:
             return [
                 {"id": t.id, "type": t.type.value if hasattr(t.type, "value") else str(t.type),
@@ -148,7 +148,10 @@ def _handle_submit_result(
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
 
-        # Validate result against schema (non-blocking — warnings only)
+        # Normalize then validate result (non-blocking — warnings only)
+        from visulize.work.schemas import normalize_result
+        result = normalize_result(result)
+
         task_obj = queue.get_task(task_id, job_id)
         validation_warnings: list[str] = []
         if task_obj is not None:
@@ -246,12 +249,13 @@ def _truncate_poll_response(response: dict, max_chars: int = _MAX_POLL_RESPONSE_
 
 def _handle_poll_and_claim(
     job_id: str, limit: int, storage: Storage, compact: bool = False,
-    claim_timeout_minutes: float = 0,
+    claim_timeout_minutes: float = 0, agent_model: str | None = None,
 ) -> dict:
     with _get_job_lock(job_id):
         queue = WorkQueue(storage)
         claimed = queue.poll_and_claim(
             job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes,
+            agent_model=agent_model,
         )
 
     if compact:
@@ -400,14 +404,20 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
             "skill": str(skill_path),
         }
 
-        # Include operations.json if EXTRACT_OPERATIONS result is available
+        # Include operations.json — prefer CONSOLIDATE_OPERATIONS (new per-section path),
+        # fall back to legacy global EXTRACT_OPERATIONS.
+        co_task = next(
+            (t for t in tasks if t.type == TaskType.CONSOLIDATE_OPERATIONS and t.status == TaskStatus.COMPLETED),
+            None,
+        )
         eo_task = next(
             (t for t in tasks if t.type == TaskType.EXTRACT_OPERATIONS and t.status == TaskStatus.COMPLETED),
             None,
         )
-        if eo_task and eo_task.result:
+        ops_source = co_task if (co_task and co_task.result) else eo_task
+        if ops_source and ops_source.result:
             from visulize.export.operations import compile_operations
-            ops_path = compile_operations(eo_task.result, output_dir)
+            ops_path = compile_operations(ops_source.result, output_dir)
             files["operations"] = str(ops_path)
 
         return {"files": files}
@@ -497,19 +507,20 @@ async def poll_work(job_id: str, limit: int = 5, compact: bool = False, claim_ti
 
 
 @mcp.tool()
-async def claim_task(task_id: str, job_id: str, compact: bool = False) -> dict:
+async def claim_task(task_id: str, job_id: str, compact: bool = False, agent_model: str = "") -> dict:
     """Claim a pending task. Returns full task payload with context.
 
     Args:
         task_id: The task ID to claim.
         job_id: The job this task belongs to.
         compact: If true, return only id/type/section_index/status (no context payloads).
+        agent_model: Optional model identifier (e.g., "haiku", "sonnet", "opus", "gemini").
     """
-    return _handle_claim_task(task_id, job_id, _get_storage(), compact=compact)
+    return _handle_claim_task(task_id, job_id, _get_storage(), compact=compact, agent_model=agent_model or None)
 
 
 @mcp.tool()
-async def batch_claim_tasks(task_ids: list[str], job_id: str, compact: bool = False) -> list[dict]:
+async def batch_claim_tasks(task_ids: list[str], job_id: str, compact: bool = False, agent_model: str = "") -> list[dict]:
     """Claim multiple pending tasks atomically. Returns claimed task payloads.
 
     Use for batch processing -- claim several tasks at once, then dispatch
@@ -519,8 +530,9 @@ async def batch_claim_tasks(task_ids: list[str], job_id: str, compact: bool = Fa
         task_ids: List of task IDs to claim.
         job_id: The job these tasks belong to.
         compact: If true, return only id/type/section_index/status (no context payloads).
+        agent_model: Optional model identifier (e.g., "haiku", "sonnet", "opus", "gemini").
     """
-    return _handle_batch_claim(task_ids, job_id, _get_storage(), compact=compact)
+    return _handle_batch_claim(task_ids, job_id, _get_storage(), compact=compact, agent_model=agent_model or None)
 
 
 @mcp.tool()
@@ -588,7 +600,7 @@ async def batch_submit_from_file(file_path: str, job_id: str) -> dict:
 
 
 @mcp.tool()
-async def poll_and_claim(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30) -> dict:
+async def poll_and_claim(job_id: str, limit: int = 5, compact: bool = False, claim_timeout_minutes: float = 30, agent_model: str = "") -> dict:
     """Atomically poll for ready tasks and claim them in one call.
 
     Combines poll_work + claim into a single operation. Returns already-claimed tasks.
@@ -599,8 +611,9 @@ async def poll_and_claim(job_id: str, limit: int = 5, compact: bool = False, cla
         limit: Max number of tasks to poll and claim (default 5).
         compact: If true, return only id/type/section_index/status.
         claim_timeout_minutes: Auto-expire claims older than this (minutes). Default 30.
+        agent_model: Optional model identifier (e.g., "haiku", "sonnet", "opus", "gemini").
     """
-    return _handle_poll_and_claim(job_id, limit, _get_storage(), compact=compact, claim_timeout_minutes=claim_timeout_minutes)
+    return _handle_poll_and_claim(job_id, limit, _get_storage(), compact=compact, claim_timeout_minutes=claim_timeout_minutes, agent_model=agent_model or None)
 
 
 @mcp.tool()
