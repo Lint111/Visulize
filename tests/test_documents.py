@@ -23,6 +23,7 @@ from visulize.export.documents import (
     _unwrap_summary,
     _timestamp_label,
     _get_summary_text,
+    _strip_trailing_timestamp,
 )
 
 
@@ -1441,3 +1442,45 @@ class TestVariantRendering:
         path = compile_knowledge_doc(context, tmp_path / "output")
         text = path.read_text()
         assert "**Visual Reference:**" not in text
+
+
+class TestStripTrailingTimestamp:
+    def test_strips_hyphen_timestamp(self):
+        assert _strip_trailing_timestamp("Noise Setup (40:30-42:50)") == "Noise Setup"
+
+    def test_strips_en_dash_timestamp(self):
+        assert _strip_trailing_timestamp("Noise Setup (40:30\u201342:50)") == "Noise Setup"
+
+    def test_strips_hours_format(self):
+        assert _strip_trailing_timestamp("Long Section (1:40:30-1:42:50)") == "Long Section"
+
+    def test_no_timestamp_unchanged(self):
+        assert _strip_trailing_timestamp("Plain Title") == "Plain Title"
+
+    def test_parenthetical_non_timestamp_kept(self):
+        assert _strip_trailing_timestamp("Noise Setup (Advanced)") == "Noise Setup (Advanced)"
+
+
+class TestDuplicateTimestampRegression:
+    def test_section_heading_no_double_timestamp(self, tmp_path):
+        """Section titles with embedded timestamps should not get doubled."""
+        context = _make_rich_context()
+        context["sections"] = [
+            {
+                "section_index": 0,
+                "annotations": {"section_title": "Noise Setup (0:30-1:00)", "key_techniques": ["Noise"]},
+                "timestamp_range": [30, 60],
+                "summary": {"summary": {"text": "Noise setup explained.", "timestamp_range": [30, 60]}},
+            }
+        ]
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Find the heading line
+        heading_lines = [l for l in text.splitlines() if l.startswith("### ") and "Noise Setup" in l]
+        assert len(heading_lines) == 1
+        heading = heading_lines[0]
+        # Timestamp should appear exactly once
+        import re
+        ts_matches = re.findall(r"\d+:\d+", heading)
+        # A range has 2 timestamps (start, end) — should be exactly 2, not 4
+        assert len(ts_matches) == 2, f"Expected 2 timestamp parts, got {len(ts_matches)} in: {heading}"

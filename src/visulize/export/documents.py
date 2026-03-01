@@ -307,6 +307,14 @@ def _section_title(section: dict) -> str:
     return f"Section {section.get('section_index', 0)}"
 
 
+_TRAILING_TIMESTAMP_RE = re.compile(r'\s*\([0-9:]+\s*[-\u2013]\s*[0-9:]+\)\s*$')
+
+
+def _strip_trailing_timestamp(title: str) -> str:
+    """Strip trailing timestamp like '(40:30-42:50)' from a section title."""
+    return _TRAILING_TIMESTAMP_RE.sub('', title)
+
+
 def _build_index_to_title(sections: list[dict]) -> dict[int, str]:
     """Build a mapping from section_index to section title."""
     return {s.get("section_index", 0): _section_title(s) for s in sections}
@@ -832,7 +840,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             if _is_nontechnical_section(section):
                 continue
             idx = section.get("section_index", 0)
-            sec_title = _section_title(section)
+            sec_title = _strip_trailing_timestamp(_section_title(section))
             ts_label = _timestamp_label(section)
             heading = f"### {sec_title}"
             if ts_label:
