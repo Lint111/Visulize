@@ -165,25 +165,10 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Each technique name should appear ONCE. If the same concept has multiple names, "
             "pick the most precise canonical form and discard the rest. "
             "Non-technical content (credits, community promotions, subscribe prompts) should NOT "
-            "be listed as techniques. "
-            "ANNOTATIONS: For each keyframe, identify 1-3 regions of interest and produce "
-            "annotation entries. Highlight: UI panels being discussed, node graphs, parameter "
-            "values, viewport features, or any region the transcript references. Use: "
-            "- type='box' for UI panels, property editors, parameter groups "
-            "- type='highlight' for specific values, node labels, important text "
-            "- type='arrow' for data flow direction or sequence indicators "
-            "Coordinates are pixel-relative to the frame (estimate from visual context). "
-            "Every section should have at least 1 annotation per keyframe."
+            "be listed as techniques."
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
-        "annotations": [
-            {
-                "type": "box|arrow|highlight",
-                "x": 0, "y": 0, "w": 100, "h": 100,
-                "label": "label", "color": "green",
-            }
-        ],
     },
     TaskType.COMPILE_SUMMARY: {
         "_description": "Synthesize all sections into a coherent overview.",
