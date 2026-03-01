@@ -151,6 +151,26 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    def batch_unclaim(self, task_ids: list[str], job_id: str) -> list[Task]:
+        """Revert multiple claimed tasks to pending in one load/save cycle.
+
+        Skips tasks that are not claimed (instead of raising). Returns the
+        list of successfully unclaimed tasks.
+        """
+        if not task_ids:
+            return []
+        tasks = self._storage.load_tasks(job_id)
+        id_set = set(task_ids)
+        unclaimed: list[Task] = []
+        for t in tasks:
+            if t.id in id_set and t.status == TaskStatus.CLAIMED:
+                t.status = TaskStatus.PENDING
+                t.claimed_at = None
+                unclaimed.append(t)
+        if unclaimed:
+            self._storage.save_tasks(job_id, tasks)
+        return unclaimed
+
     def submit_result(self, task_id: str, job_id: str, result: dict) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:

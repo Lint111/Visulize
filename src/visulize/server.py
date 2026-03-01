@@ -15,7 +15,6 @@ from mcp.server.fastmcp import FastMCP
 from visulize.storage import Storage
 from visulize.work.models import Job, JobStatus, TaskType, TaskStatus
 from visulize.work.queue import WorkQueue
-from visulize.work.scheduler import Scheduler
 from visulize.pipeline.runner import run_pipeline
 from visulize.pipeline.annotate import draw_annotations
 from visulize.pipeline.ocr import extract_text
@@ -23,7 +22,6 @@ from visulize.export.summary import compile_summary
 from visulize.export.instructions import compile_instructions
 from visulize.export.skill import compile_skill
 from visulize.process_registry import init_registry, get_registry
-from visulize.work.schemas import validate_result
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 logger = logging.getLogger("visulize")
@@ -146,39 +144,15 @@ def _handle_submit_result(
     task_id: str, job_id: str, result: dict, storage: Storage
 ) -> dict:
     with _get_job_lock(job_id):
-        queue = WorkQueue(storage)
-
-        # Normalize then validate result (non-blocking — warnings only)
-        from visulize.work.schemas import normalize_result
-        result = normalize_result(result)
-
-        task_obj = queue.get_task(task_id, job_id)
-        validation_warnings: list[str] = []
-        if task_obj is not None:
-            validation_warnings = validate_result(task_obj.type, result)
-            if validation_warnings:
-                logger.warning(
-                    "Validation warnings for task %s (%s): %s",
-                    task_id, task_obj.type, validation_warnings,
-                )
-
-        task = queue.submit_result(task_id, job_id, result=result)
-        scheduler = Scheduler(queue, storage)
-        new_tasks = scheduler.evaluate(job_id, task)
-        return {
-            "status": "completed",
-            "task_id": task_id,
-            "spawned_tasks": [t.id for t in new_tasks],
-            "unlocked": [
-                {
-                    "id": t.id,
-                    "type": t.type.value if hasattr(t.type, "value") else str(t.type),
-                    "section_index": t.section_index,
-                }
-                for t in new_tasks
-            ],
-            "validation_warnings": validation_warnings,
-        }
+        from visulize.work.orchestrator import TaskOrchestrator
+        orchestrator = TaskOrchestrator.from_storage(storage)
+        response = orchestrator.submit_result(task_id, job_id, result)
+        if response.get("validation_warnings"):
+            logger.warning(
+                "Validation warnings for task %s: %s",
+                task_id, response["validation_warnings"],
+            )
+        return response
 
 
 def _handle_fail_task(
@@ -195,29 +169,23 @@ def _handle_unclaim_task(task_id: str, job_id: str, storage: Storage) -> dict:
     return {"status": "unclaimed", "task_id": task_id}
 
 
+def _handle_batch_unclaim(task_ids: list[str], job_id: str, storage: Storage) -> dict:
+    with _get_job_lock(job_id):
+        queue = WorkQueue(storage)
+        unclaimed = queue.batch_unclaim(task_ids, job_id)
+        return {
+            "unclaimed": len(unclaimed),
+            "task_ids": [t.id for t in unclaimed],
+        }
+
+
 def _handle_batch_submit(
     submissions: list[dict], job_id: str, storage: Storage
 ) -> dict:
     with _get_job_lock(job_id):
-        queue = WorkQueue(storage)
-        completed = queue.batch_submit_result(submissions, job_id)
-        scheduler = Scheduler(queue, storage)
-        all_spawned: list[dict] = []
-        all_unlocked: list[dict] = []
-        for task in completed:
-            new_tasks = scheduler.evaluate(job_id, task)
-            for t in new_tasks:
-                all_spawned.append(t.id)
-                all_unlocked.append({
-                    "id": t.id,
-                    "type": t.type.value if hasattr(t.type, "value") else str(t.type),
-                    "section_index": t.section_index,
-                })
-        return {
-            "submitted": len(completed),
-            "spawned_tasks": all_spawned,
-            "unlocked": all_unlocked,
-        }
+        from visulize.work.orchestrator import TaskOrchestrator
+        orchestrator = TaskOrchestrator.from_storage(storage)
+        return orchestrator.batch_submit(submissions, job_id)
 
 
 _MAX_POLL_RESPONSE_CHARS = 200_000
@@ -561,6 +529,19 @@ async def unclaim_task(task_id: str, job_id: str) -> dict:
         job_id: The job this task belongs to.
     """
     return _handle_unclaim_task(task_id, job_id, _get_storage())
+
+
+@mcp.tool()
+async def batch_unclaim_tasks(task_ids: list[str], job_id: str) -> dict:
+    """Unclaim multiple stuck tasks in one call, reverting them to pending.
+
+    Skips tasks that are not currently claimed (no error raised).
+
+    Args:
+        task_ids: List of task IDs to unclaim.
+        job_id: The job these tasks belong to.
+    """
+    return _handle_batch_unclaim(task_ids, job_id, _get_storage())
 
 
 @mcp.tool()
