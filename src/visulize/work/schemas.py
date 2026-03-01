@@ -165,7 +165,10 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Each technique name should appear ONCE. If the same concept has multiple names, "
             "pick the most precise canonical form and discard the rest. "
             "Non-technical content (credits, community promotions, subscribe prompts) should NOT "
-            "be listed as techniques."
+            "be listed as techniques. "
+            "NON-TECHNICAL SECTIONS: If this section contains NO actionable technique "
+            "(only announcements, schedule, community content, patron updates), prefix "
+            "the section_title with '[META] '."
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],

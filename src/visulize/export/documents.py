@@ -526,7 +526,11 @@ def _merge_techniques(section: dict, topic_index=None) -> list[str]:
 
 _NONTECHNICAL_PATTERNS = re.compile(
     r"\b(intro(?:duction)?|outro|social\s*links?|subscribe|creator|end\s*card"
-    r"|closing|wrap(?:ping)?\s*up|teaser|preview|channel)\b",
+    r"|closing|wrap(?:ping)?\s*up|teaser|preview|channel"
+    r"|patreon|patron|upcoming|schedule|announcement|project\s*plans?"
+    r"|thanks\s*for\s*watching|like\s*and\s*subscribe|community"
+    r"|support(?:ers)?|merchandise|merch|donation|sponsor(?:ed)?)\b"
+    r"|\[META\]",
     re.IGNORECASE,
 )
 

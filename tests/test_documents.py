@@ -1264,6 +1264,33 @@ class TestNontechnicalFilter:
         }
         assert _is_nontechnical_section(section) is False
 
+    def test_patreon_filtered(self):
+        section = {"annotations": {"section_title": "Patreon Goals and Upcoming Streams"}}
+        assert _is_nontechnical_section(section) is True
+
+    def test_schedule_filtered(self):
+        section = {"annotations": {"section_title": "Stream Schedule for Next Week"}}
+        assert _is_nontechnical_section(section) is True
+
+    def test_thanks_for_watching_filtered(self):
+        section = {"annotations": {"section_title": "Thanks For Watching"}}
+        assert _is_nontechnical_section(section) is True
+
+    def test_sponsor_filtered(self):
+        section = {"annotations": {"section_title": "Today's Sponsor: ToolCo"}}
+        assert _is_nontechnical_section(section) is True
+
+    def test_meta_prefix_filtered(self):
+        section = {"annotations": {"section_title": "[META] Community Plans"}}
+        assert _is_nontechnical_section(section) is True
+
+    def test_technical_with_meta_keyword_kept(self):
+        section = {
+            "annotations": {"section_title": "Announcement: New Shader Technique"},
+            "analysis": {"analysis": {"techniques_observed": ["PBR Shader Setup"]}},
+        }
+        assert _is_nontechnical_section(section) is False
+
 
 class TestNormalizeNodeGraph:
     def test_expected_schema(self):
