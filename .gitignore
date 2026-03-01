@@ -6,3 +6,4 @@ dist/
 build/
 data/
 .pytest_cache/
+.worktrees/
