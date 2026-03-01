@@ -643,20 +643,26 @@ def _frame_descriptions(section: dict) -> list[dict]:
 def _resolve_frame_path(frame_path: str, job_dir: Path) -> str:
     """Re-root a keyframe path to the current job directory.
 
-    Handles two cases:
-    1. Absolute paths from a renamed job directory (e.g. the slug was added)
-    2. Already-relative paths (from updated manifest)
+    Handles three cases:
+    1. Absolute paths from a renamed job directory — extract ``sections/`` portion
+    2. Relative paths containing ``/sections/`` (project-root-relative, e.g.
+       ``data/job-id/sections/...``) — extract the ``sections/`` portion
+    3. Relative paths without ``sections/`` — resolve from CWD (e.g. annotated
+       frames already at correct CWD-relative location)
     """
     p = Path(frame_path)
-    if not p.is_absolute():
-        # Already relative (e.g. "sections/000/keyframes/frame_000.png")
-        return str(job_dir / frame_path)
-    # Absolute — extract the sections/… portion and re-root
+    # Extract sections/ portion from any path that contains the marker
     marker = "/sections/"
     idx = frame_path.find(marker)
     if idx != -1:
         rel_part = frame_path[idx + 1:]  # "sections/000/keyframes/..."
         return str(job_dir / rel_part)
+    if not p.is_absolute():
+        # Check if starts with "sections/" (job-relative)
+        if frame_path.startswith("sections/") or frame_path.startswith("sections\\"):
+            return str(job_dir / frame_path)
+        # CWD-relative path (e.g. annotated frames) — resolve to absolute
+        return str(p.resolve())
     return frame_path
 
 
