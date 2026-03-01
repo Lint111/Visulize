@@ -231,6 +231,9 @@ def _render_annotated_frames(
     where available.  Falls back to the original frame path when the source
     image is missing or annotations are empty.
 
+    Supports per-frame filtering via ``frame_index`` key on annotations and
+    normalized (0.0-1.0) coordinates converted to pixels at render time.
+
     Returns a mapping of ``"S{idx}"`` to a list of output frame paths (strings).
     """
     annotated_dir = output_dir / "annotated"
@@ -242,26 +245,42 @@ def _render_annotated_frames(
         idx = section.get("section_index", 0)
         key = f"S{idx}"
         keyframe_paths = section.get("keyframe_paths", [])
-        analysis = section.get("analysis", {})
-        annotations = (
-            analysis.get("annotations", []) if isinstance(analysis, dict) else []
-        )
+        all_annotations = _unwrap_analysis(section).get("annotations", [])
 
         frame_outputs: list[str] = []
         for j, frame_path in enumerate(keyframe_paths):
             resolved = _resolve_frame_path(frame_path, output_dir.parent)
             source = Path(resolved)
-            if not source.exists() or not annotations:
+
+            # Filter annotations for this specific frame
+            frame_anns = [
+                a for a in all_annotations
+                if a.get("frame_index") == j
+            ]
+            # Backward compat: if no annotations have frame_index, apply all
+            if not frame_anns and all_annotations and not any(
+                "frame_index" in a for a in all_annotations
+            ):
+                frame_anns = all_annotations
+
+            if not source.exists() or not frame_anns:
                 frame_outputs.append(resolved)
                 continue
 
             out_name = f"S{idx}_F{j}{source.suffix}"
             out_path = annotated_dir / out_name
             try:
-                from visulize.pipeline.annotate import draw_annotations
+                from visulize.pipeline.annotate import draw_annotations, normalize_annotations
+                import cv2
 
-                draw_annotations(source, annotations, out_path)
-                frame_outputs.append(str(out_path))
+                img = cv2.imread(str(source))
+                if img is not None:
+                    h_px, w_px = img.shape[:2]
+                    pixel_anns = normalize_annotations(frame_anns, width=w_px, height=h_px)
+                    draw_annotations(source, pixel_anns, out_path)
+                    frame_outputs.append(str(out_path))
+                else:
+                    frame_outputs.append(resolved)
             except Exception:
                 logger.warning(
                     "Failed to annotate S%d:F%d, using original", idx, j, exc_info=True

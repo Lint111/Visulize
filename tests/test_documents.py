@@ -1042,6 +1042,85 @@ class TestRenderAnnotatedFrames:
         _render_annotated_frames(sections, out_dir)
         assert (out_dir / "annotated").is_dir()
 
+    def test_reads_from_unwrapped_analysis(self, tmp_path):
+        """Annotations nested under analysis.analysis should be found."""
+        import cv2
+        import numpy as np
+
+        job_dir = tmp_path / "job"
+        sec_dir = job_dir / "sections" / "000" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        frame = sec_dir / "frame_000.png"
+        cv2.imwrite(str(frame), np.zeros((100, 200, 3), dtype=np.uint8))
+
+        out_dir = job_dir / "output"
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": [str(frame)],
+                "analysis": {
+                    "analysis": {
+                        "annotations": [
+                            {
+                                "type": "box",
+                                "x": 0.1,
+                                "y": 0.2,
+                                "w": 0.5,
+                                "h": 0.3,
+                                "frame_index": 0,
+                                "label": "test",
+                                "color": "green",
+                            }
+                        ],
+                    }
+                },
+            }
+        ]
+        result = _render_annotated_frames(sections, out_dir)
+        # Should produce an annotated file, not fall back to original
+        assert "annotated" in result["S0"][0]
+
+    def test_per_frame_filtering(self, tmp_path):
+        """Annotations with frame_index should only apply to matching frame."""
+        import cv2
+        import numpy as np
+
+        job_dir = tmp_path / "job"
+        sec_dir = job_dir / "sections" / "000" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        f0 = sec_dir / "frame_000.png"
+        f1 = sec_dir / "frame_001.png"
+        cv2.imwrite(str(f0), np.zeros((100, 200, 3), dtype=np.uint8))
+        cv2.imwrite(str(f1), np.zeros((100, 200, 3), dtype=np.uint8))
+
+        out_dir = job_dir / "output"
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": [str(f0), str(f1)],
+                "analysis": {
+                    "analysis": {
+                        "annotations": [
+                            {
+                                "type": "box",
+                                "x": 0.1,
+                                "y": 0.2,
+                                "w": 0.3,
+                                "h": 0.3,
+                                "frame_index": 0,
+                                "label": "only frame 0",
+                                "color": "green",
+                            }
+                        ],
+                    }
+                },
+            }
+        ]
+        result = _render_annotated_frames(sections, out_dir)
+        # Frame 0 should be annotated, frame 1 should be original
+        assert "annotated" in result["S0"][0]
+        assert "annotated" not in result["S0"][1]
+
 
 class TestContentHashDedup:
     def test_identical_frames_deduplicated_in_knowledge(self, tmp_path):
