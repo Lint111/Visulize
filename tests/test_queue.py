@@ -97,3 +97,51 @@ class TestWorkQueue:
         assert reverted.completed_at is None
         assert reverted.claimed_at is None
         assert reverted.error is None
+
+    def test_claim_passes_agent_model(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        claimed = queue.claim(t.id, job.id, agent_model="haiku")
+        assert claimed.agent_model == "haiku"
+
+    def test_claim_without_agent_model(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        claimed = queue.claim(t.id, job.id)
+        assert claimed.agent_model is None
+
+    def test_batch_claim_passes_agent_model(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t1 = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        t2 = queue.create_task(job.id, TaskType.SUMMARIZE_TRANSCRIPT, context={})
+        claimed = queue.batch_claim([t1.id, t2.id], job.id, agent_model="opus")
+        assert all(t.agent_model == "opus" for t in claimed)
+
+    def test_poll_and_claim_passes_agent_model(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        claimed = queue.poll_and_claim(job.id, limit=5, agent_model="gemini")
+        assert len(claimed) == 1
+        assert claimed[0].agent_model == "gemini"
+
+    def test_agent_model_persists_after_claim(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id, agent_model="sonnet")
+        reloaded = queue.get_task(t.id, job.id)
+        assert reloaded.agent_model == "sonnet"

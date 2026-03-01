@@ -72,7 +72,8 @@ class WorkQueue:
         return ready
 
     def poll_and_claim(
-        self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0
+        self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0,
+        agent_model: str | None = None,
     ) -> list[Task]:
         """Atomically poll for ready tasks and claim them in one load/save cycle."""
         tasks = self._storage.load_tasks(job_id)
@@ -109,21 +110,21 @@ class WorkQueue:
 
         # Claim all ready tasks in one save
         for t in ready:
-            t.claim()
+            t.claim(agent_model=agent_model)
         if ready:
             self._storage.save_tasks(job_id, tasks)
         return ready
 
-    def claim(self, task_id: str, job_id: str) -> Task:
+    def claim(self, task_id: str, job_id: str, agent_model: str | None = None) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
             if t.id == task_id:
-                t.claim()
+                t.claim(agent_model=agent_model)
                 self._storage.save_tasks(job_id, tasks)
                 return t
         raise ValueError(f"Task {task_id} not found")
 
-    def batch_claim(self, task_ids: list[str], job_id: str) -> list[Task]:
+    def batch_claim(self, task_ids: list[str], job_id: str, agent_model: str | None = None) -> list[Task]:
         """Claim multiple tasks atomically. Skips tasks that don't exist."""
         if not task_ids:
             return []
@@ -132,7 +133,7 @@ class WorkQueue:
         id_set = set(task_ids)
         for t in tasks:
             if t.id in id_set:
-                t.claim()
+                t.claim(agent_model=agent_model)
                 claimed.append(t)
         self._storage.save_tasks(job_id, tasks)
         return claimed
