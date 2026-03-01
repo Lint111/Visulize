@@ -29,6 +29,42 @@ def _parse_color(color):
     return (0, 0, 255)
 
 
+def _is_normalized(value: float) -> bool:
+    """Return True if coordinate appears to be in 0.0-1.0 normalized range."""
+    return isinstance(value, float) and 0.0 <= value <= 1.0
+
+
+def normalize_annotations(
+    annotations: list[dict], width: int, height: int
+) -> list[dict]:
+    """Convert normalized (0.0-1.0) annotation coords to pixel coords.
+
+    If coordinates are already > 1.0, they are assumed to be pixel values
+    and passed through unchanged (backward compatibility).
+    """
+    result = []
+    for ann in annotations:
+        out = dict(ann)
+        ann_type = ann.get("type", "box")
+        if ann_type in ("box", "highlight"):
+            x, y, w, h = ann.get("x", 0), ann.get("y", 0), ann.get("w", 0), ann.get("h", 0)
+            if all(_is_normalized(v) for v in (x, y, w, h)):
+                out["x"] = int(x * width)
+                out["y"] = int(y * height)
+                out["w"] = int(w * width)
+                out["h"] = int(h * height)
+        elif ann_type == "arrow":
+            x1, y1 = ann.get("x1", 0), ann.get("y1", 0)
+            x2, y2 = ann.get("x2", 0), ann.get("y2", 0)
+            if all(_is_normalized(v) for v in (x1, y1, x2, y2)):
+                out["x1"] = int(x1 * width)
+                out["y1"] = int(y1 * height)
+                out["x2"] = int(x2 * width)
+                out["y2"] = int(y2 * height)
+        result.append(out)
+    return result
+
+
 def draw_annotations(frame_path, annotations, output_path=None):
     frame_path = Path(frame_path)
     if output_path is None:
