@@ -41,15 +41,22 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "(a) visual uniqueness — does it show something different from other frames? "
             "(b) transcript alignment — does it illustrate what is being discussed? "
             "(c) information density — does it contain readable text, parameters, or UI details? "
-            "Select 3-5 best frames. Mark the rest for dropping with a reason."
+            "Select 3-5 best frames. Mark the rest for dropping with a reason. "
+            "ANNOTATIONS: For each KEPT frame, produce 1-3 region annotations highlighting "
+            "the most important area (UI panel, node graph, parameter values, viewport feature). "
+            "Each annotation MUST have a frame_index matching its frame's position in the list. "
+            "Use NORMALIZED coordinates (0.0-1.0 range, where 0.0 is top/left and 1.0 is bottom/right). "
+            "Think in fractions: 'the node editor takes up the left 60% of the frame' → x=0.0, w=0.6. "
+            "Skip annotations for frames showing only talking heads or generic landscapes."
         ),
         "analysis": {
             "description": "1-2 sentence description of what the frames show",
             "section_topic": "Short title for this section (5-8 words)",
             "annotations": [
                 {
+                    "frame_index": 0,
                     "type": "box|arrow|highlight",
-                    "x": 0, "y": 0, "w": 100, "h": 100,
+                    "x": 0.05, "y": 0.1, "w": 0.55, "h": 0.8,
                     "label": "descriptive label",
                     "color": "red|green|blue|yellow|cyan",
                 }
@@ -158,25 +165,10 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Each technique name should appear ONCE. If the same concept has multiple names, "
             "pick the most precise canonical form and discard the rest. "
             "Non-technical content (credits, community promotions, subscribe prompts) should NOT "
-            "be listed as techniques. "
-            "ANNOTATIONS: For each keyframe, identify 1-3 regions of interest and produce "
-            "annotation entries. Highlight: UI panels being discussed, node graphs, parameter "
-            "values, viewport features, or any region the transcript references. Use: "
-            "- type='box' for UI panels, property editors, parameter groups "
-            "- type='highlight' for specific values, node labels, important text "
-            "- type='arrow' for data flow direction or sequence indicators "
-            "Coordinates are pixel-relative to the frame (estimate from visual context). "
-            "Every section should have at least 1 annotation per keyframe."
+            "be listed as techniques."
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
-        "annotations": [
-            {
-                "type": "box|arrow|highlight",
-                "x": 0, "y": 0, "w": 100, "h": 100,
-                "label": "label", "color": "green",
-            }
-        ],
     },
     TaskType.COMPILE_SUMMARY: {
         "_description": "Synthesize all sections into a coherent overview.",

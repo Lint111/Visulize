@@ -28,10 +28,12 @@ def test_analyze_frames_prompt_mentions_frame_selection():
     assert "selected_frames" in prompt.lower() or "frame selection" in prompt.lower()
 
 
-def test_annotate_section_prompt_instructs_annotations():
-    prompt = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]["_prompt"]
+def test_analyze_frames_prompt_instructs_annotations():
+    """Annotations are produced by analyze_frames (not annotate_section)."""
+    prompt = RESULT_SCHEMAS[TaskType.ANALYZE_FRAMES]["_prompt"]
     assert "annotation" in prompt.lower()
-    assert any(word in prompt.lower() for word in ["highlight", "box", "ui element", "ui panel"])
+    assert "frame_index" in prompt.lower()
+    assert "normalized" in prompt.lower()
 
 
 def test_validate_result_catches_empty():
