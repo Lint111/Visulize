@@ -61,7 +61,8 @@ def run_pipeline(job_id: str, storage: Storage) -> None:
         # Phase 4: Extract frames and spawn tasks
         job.update_status(JobStatus.EXTRACTING, progress=0.6)
         storage.save_job(job)
-        max_frames = job.options.get("max_frames", 10)
+        from visulize.config import DEFAULTS
+        max_frames = job.options.get("max_frames", DEFAULTS["max_frames"])
         section_dicts = []
 
         for i, section in enumerate(sections):
@@ -181,11 +182,11 @@ def _acquire_shared_assets(
     return video_path, info, transcript
 
 
-def _build_time_chunks(transcript: dict, chunk_target: float = 600.0) -> list[dict]:
+def _build_time_chunks(transcript: dict, chunk_target: float = 240.0) -> list[dict]:
     """Build rough time-based chunks from transcript segments.
 
     Uses transcript segment boundaries to create chunks of approximately
-    *chunk_target* seconds (default 10 minutes).  No scene detection needed.
+    *chunk_target* seconds (default 4 minutes).  No scene detection needed.
     """
     segments = transcript.get("segments", [])
     if not segments:
@@ -274,8 +275,9 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         job.update_status(JobStatus.SEGMENTING, progress=0.4)
         storage.save_job(job)
 
-        # Step 3a: Build ~15-minute axiomatic chunks from transcript
-        chunk_target = job.options.get("chunk_seconds", 900.0)
+        # Step 3a: Build axiomatic time chunks from transcript
+        from visulize.config import DEFAULTS
+        chunk_target = job.options.get("chunk_seconds", DEFAULTS["chunk_seconds"])
         time_chunks = _build_time_chunks(transcript, chunk_target=chunk_target)
         if not time_chunks:
             time_chunks = build_sections([], transcript)
@@ -287,7 +289,7 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         # Build a lookup from chunk index -> chunk dict
         chunk_by_index = {c["index"]: c for c in time_chunks}
         total_chunks = len(time_chunks)
-        max_frames = job.options.get("max_frames", 10)
+        max_frames = job.options.get("max_frames", DEFAULTS["max_frames"])
 
         # Shared state for streaming dispatch (protected by lock)
         lock = threading.Lock()

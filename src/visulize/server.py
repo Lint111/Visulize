@@ -435,25 +435,38 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
 
 
 @mcp.tool()
-async def submit_video(url_or_path: str, options: dict | None = None) -> dict:
+async def submit_video(
+    url_or_path: str,
+    options: dict | None = None,
+    preset: str | None = None,
+) -> dict:
     """Start background video processing.
 
     Args:
         url_or_path: YouTube URL or local video file path.
-        options: Optional dict with whisper_model, max_frames, scene_threshold, streaming (bool).
+        options: Optional dict with whisper_model, max_frames, chunk_seconds,
+                 scene_threshold, streaming (bool).  Overrides preset and env defaults.
+        preset: Named quality preset — "fast", "default", "detailed", or "ultra".
+                Merged on top of environment defaults, overridden by explicit options.
     """
+    from visulize.config import resolve_options
+
     storage = _get_storage()
-    job = Job.create(source=url_or_path, options=options)
+    resolved = resolve_options(options, preset)
+    job = Job.create(source=url_or_path, options=resolved)
     storage.save_job(job)
     loop = asyncio.get_event_loop()
-    opts = options or {}
-    if opts.get("streaming", False):
+    if resolved.get("streaming", False):
         from visulize.pipeline.runner import run_streaming_pipeline
         future = loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
     else:
         future = loop.run_in_executor(_executor, run_pipeline, job.id, storage)
     _registry.register_pipeline(job.id, future)
-    logger.info("Submitted job %s: %s (streaming=%s)", job.id, url_or_path, opts.get("streaming", False))
+    logger.info(
+        "Submitted job %s: %s (streaming=%s, preset=%s, chunk_seconds=%s, max_frames=%s)",
+        job.id, url_or_path, resolved.get("streaming", False),
+        preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
+    )
     return {"job_id": job.id, "status": "downloading"}
 
 
