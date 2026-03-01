@@ -41,15 +41,22 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "(a) visual uniqueness — does it show something different from other frames? "
             "(b) transcript alignment — does it illustrate what is being discussed? "
             "(c) information density — does it contain readable text, parameters, or UI details? "
-            "Select 3-5 best frames. Mark the rest for dropping with a reason."
+            "Select 3-5 best frames. Mark the rest for dropping with a reason. "
+            "ANNOTATIONS: For each KEPT frame, produce 1-3 region annotations highlighting "
+            "the most important area (UI panel, node graph, parameter values, viewport feature). "
+            "Each annotation MUST have a frame_index matching its frame's position in the list. "
+            "Use NORMALIZED coordinates (0.0-1.0 range, where 0.0 is top/left and 1.0 is bottom/right). "
+            "Think in fractions: 'the node editor takes up the left 60% of the frame' → x=0.0, w=0.6. "
+            "Skip annotations for frames showing only talking heads or generic landscapes."
         ),
         "analysis": {
             "description": "1-2 sentence description of what the frames show",
             "section_topic": "Short title for this section (5-8 words)",
             "annotations": [
                 {
+                    "frame_index": 0,
                     "type": "box|arrow|highlight",
-                    "x": 0, "y": 0, "w": 100, "h": 100,
+                    "x": 0.05, "y": 0.1, "w": 0.55, "h": 0.8,
                     "label": "descriptive label",
                     "color": "red|green|blue|yellow|cyan",
                 }
