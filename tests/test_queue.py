@@ -179,3 +179,36 @@ class TestWorkQueue:
         result = _handle_poll_and_claim(job.id, 5, store, agent_model="sonnet")
         assert len(result["tasks"]) == 1
         assert result["tasks"][0]["agent_model"] == "sonnet"
+
+    def test_export_includes_pipeline_timing(self, tmp_path):
+        """Verify export_artifacts writes pipeline_timing to manifest."""
+        import json
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        # Create manifest
+        job_dir = store.get_job_dir(job.id)
+        manifest = {"video_meta": {"title": "Test"}}
+        (job_dir / "manifest.json").write_text(json.dumps(manifest))
+
+        # Create a completed COMPILE_DOCUMENTS task with timing data
+        queue = WorkQueue(store)
+        t = queue.create_task(job.id, TaskType.COMPILE_DOCUMENTS, context={
+            "sections": [], "skill": {}, "abstract": {},
+        })
+        queue.claim(t.id, job.id, agent_model="haiku")
+        queue.submit_result(t.id, job.id, result={
+            "knowledge": {"title": "Test", "sections": []},
+            "skill": {"title": "Test", "sequences": []},
+        })
+
+        from visulize.server import _handle_export_artifacts
+        _handle_export_artifacts(job.id, store)
+
+        # Check manifest was updated with pipeline_timing
+        updated_manifest = json.loads((job_dir / "manifest.json").read_text())
+        assert "pipeline_timing" in updated_manifest
+        assert "total_wall_seconds" in updated_manifest["pipeline_timing"]
+        assert "by_task_type" in updated_manifest["pipeline_timing"]
+        assert "by_model" in updated_manifest["pipeline_timing"]

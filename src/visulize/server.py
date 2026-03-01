@@ -420,6 +420,14 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
             ops_path = compile_operations(ops_source.result, output_dir)
             files["operations"] = str(ops_path)
 
+        # Compute and save pipeline timing to manifest
+        from visulize.pipeline.timing import compute_pipeline_timing
+        import json as _json
+        timing = compute_pipeline_timing(tasks)
+        manifest = storage.load_manifest(job_id) or {}
+        manifest["pipeline_timing"] = timing
+        (job_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2, default=str))
+
         return {"files": files}
 
     # Fallback: legacy export from compile_summary
@@ -438,6 +446,13 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
     summary_path = compile_summary(sections_data, video_meta, output_dir / "summary.md")
     instructions_path = compile_instructions(sections_data, video_meta, output_dir / "instructions.md")
     skill_path = compile_skill(sections_data, video_meta, summary_text, output_dir / "skill.md")
+
+    # Compute and save pipeline timing to manifest
+    from visulize.pipeline.timing import compute_pipeline_timing
+    import json as _json
+    timing = compute_pipeline_timing(tasks)
+    manifest["pipeline_timing"] = timing
+    (job_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2, default=str))
 
     return {
         "files": {
