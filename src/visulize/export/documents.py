@@ -315,6 +315,14 @@ def _strip_trailing_timestamp(title: str) -> str:
     return _TRAILING_TIMESTAMP_RE.sub('', title)
 
 
+def _heading_slug(section: dict) -> str:
+    """Build a markdown anchor slug for a section heading."""
+    title = _strip_trailing_timestamp(_section_title(section))
+    ts = _timestamp_label(section)
+    full = f"{title} ({ts})" if ts else title
+    return _slugify(full)
+
+
 def _build_index_to_title(sections: list[dict]) -> dict[int, str]:
     """Build a mapping from section_index to section title."""
     return {s.get("section_index", 0): _section_title(s) for s in sections}
@@ -735,6 +743,17 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         lines.append(f"**Duration:** {_format_timestamp(duration)}")
         lines.append("")
 
+    # Build section-index → anchor-slug mapping for cross-references
+    idx_to_slug: dict[int, str] = {}
+    for section in sections:
+        si = section.get("section_index", 0)
+        idx_to_slug[si] = _heading_slug(section)
+
+    # TOC placeholder — replaced after all content is rendered
+    toc_marker = "<!-- TOC -->"
+    lines.append(toc_marker)
+    lines.append("")
+
     # -- Overview --------------------------------------------------------
     lines.append("## Overview")
     lines.append("")
@@ -782,7 +801,14 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             lines.append("| Topic | Category | Sections |")
             lines.append("|-------|----------|----------|")
             for name, cat, secs in sorted(categorized, key=lambda x: x[0].lower()):
-                sec_str = ", ".join(str(s) for s in sorted(secs))
+                sec_links = []
+                for s in sorted(secs):
+                    slug = idx_to_slug.get(s)
+                    if slug:
+                        sec_links.append(f"[{s}](#{slug})")
+                    else:
+                        sec_links.append(str(s))
+                sec_str = ", ".join(sec_links)
                 lines.append(f"| {name} | {cat or '-'} | {sec_str} |")
             lines.append("")
 
@@ -1018,8 +1044,25 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"![{caption}]({fig_path})")
                 lines.append("")
 
+    # -- Generate TOC from rendered headings and replace placeholder --------
+    toc_lines = ["## Table of Contents", ""]
+    for line in lines:
+        if line.startswith("## ") and line != "## Table of Contents":
+            heading_text = line[3:]
+            slug = _slugify(heading_text)
+            toc_lines.append(f"- [{heading_text}](#{slug})")
+        elif line.startswith("### "):
+            heading_text = line[4:]
+            slug = _slugify(heading_text)
+            toc_lines.append(f"  - [{heading_text}](#{slug})")
+    toc_lines.append("")
+
+    # Replace the TOC marker
+    text = "\n".join(lines)
+    text = text.replace(toc_marker, "\n".join(toc_lines))
+
     output_path = output_dir / "knowledge.md"
-    output_path.write_text("\n".join(lines))
+    output_path.write_text(text)
     return output_path
 
 
@@ -1127,6 +1170,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     slug = _slugify(skill_name)
 
     idx_to_title = _build_index_to_title(sections)
+    idx_to_slug: dict[int, str] = {}
+    for section in sections:
+        si = section.get("section_index", 0)
+        idx_to_slug[si] = _heading_slug(section)
     skill_params = _extract_skill_parameters(context)
 
     lines: list[str] = []
@@ -1224,7 +1271,17 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"*Parameters: same as {first_skill_with_params}*")
                     lines.append("")
             if sec_refs:
-                ref_strs = [idx_to_title.get(r, f"Section {r}") for r in sec_refs]
+                ref_strs = []
+                for r in sec_refs:
+                    title_text = idx_to_title.get(r, f"Section {r}")
+                    slug = idx_to_slug.get(r)
+                    if slug:
+                        ref_strs.append(f"[{title_text}](knowledge.md#{slug})")
+                    else:
+                        ref_strs.append(title_text)
+                        logging.getLogger(__name__).warning(
+                            "Section ref %s not found in sections", r
+                        )
                 lines.append(f"*See: {', '.join(ref_strs)}*")
                 lines.append("")
 

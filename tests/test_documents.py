@@ -26,6 +26,7 @@ from visulize.export.documents import (
     _get_summary_text,
     _strip_trailing_timestamp,
     _compute_section_quality,
+    _heading_slug,
 )
 
 
@@ -1595,3 +1596,58 @@ class TestBriefSectionsAppendix:
         sparse_idx = text.index("### Sparse Section")
         assert rich_idx > detailed_idx and rich_idx < brief_idx
         assert sparse_idx > brief_idx
+
+
+class TestTableOfContents:
+    def test_knowledge_doc_has_toc(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Table of Contents" in text
+
+    def test_toc_contains_section_links(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        toc_start = text.index("## Table of Contents")
+        # TOC should end before the next major section
+        overview_start = text.index("## Overview")
+        toc_block = text[toc_start:overview_start]
+        # Should contain markdown links for section headings
+        assert "](#" in toc_block
+
+
+class TestTopicIndexLinks:
+    def test_topic_sections_are_links(self, tmp_path):
+        """Topic index Sections column should contain anchor links, not bare numbers."""
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        if "## Key Topics" not in text:
+            # No topic index in this context — skip
+            return
+        topic_start = text.index("## Key Topics")
+        # Find the table rows (skip header and separator)
+        topic_section = text[topic_start:text.index("\n## ", topic_start + 1)]
+        # Section numbers should be links like [0](#slug)
+        assert "](#" in topic_section
+
+
+class TestSkillSectionRefs:
+    def test_see_refs_are_links(self, tmp_path):
+        context = _make_rich_context()
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        # Skill doc should have "See:" refs that are links
+        if "*See:" in text:
+            see_idx = text.index("*See:")
+            see_line = text[see_idx:text.index("\n", see_idx)]
+            assert "knowledge.md#" in see_line
+
+    def test_heading_slug_basic(self):
+        section = {
+            "annotations": {"section_title": "Noise Setup"},
+            "timestamp_range": [30, 60],
+        }
+        slug = _heading_slug(section)
+        assert slug == "noise-setup-030100"
