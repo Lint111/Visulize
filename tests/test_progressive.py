@@ -231,3 +231,141 @@ class TestSchedulerProgressiveSpawning:
         tasks = scheduler.spawn_visual_tasks(job.id, sections)
         assert len(tasks) == 1
         assert tasks[0].section_index == 1
+
+
+class TestProgressivePipeline:
+    def test_phase1_reaches_partial_ready(self, tmp_path, monkeypatch):
+        """Phase 1 should download low-res, transcribe, segment, and reach PARTIAL_READY."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        store.save_job(job)
+
+        # Mock download_lowres
+        lowres_dir = store.get_job_dir(job.id) / "lowres"
+        lowres_dir.mkdir(parents=True)
+        fake_video = lowres_dir / "test_lowres.mp4"
+        fake_video.write_bytes(b"fake video")
+
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_lowres",
+            lambda *a, **kw: {"id": "test", "title": "Test Video"},
+        )
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.get_transcript",
+            lambda *a, **kw: {
+                "language": "en",
+                "segments": [
+                    {"start": 0, "end": 120, "text": "Hello world"},
+                    {"start": 120, "end": 240, "text": "Goodbye world"},
+                ],
+            },
+        )
+
+        from visulize.pipeline.runner import _run_progressive_phase1
+        _run_progressive_phase1(job.id, store)
+
+        job = store.load_job(job.id)
+        assert job.status == JobStatus.PARTIAL_READY
+        assert job.highres_chunks is not None
+        assert job.highres_chunks["total"] > 0
+        assert job.highres_chunks["ready"] == []
+
+        # Verify text tasks were spawned (SUMMARIZE_TRANSCRIPT but not ANALYZE_FRAMES)
+        tasks = store.load_tasks(job.id)
+        types = {t.type for t in tasks}
+        assert TaskType.SUMMARIZE_TRANSCRIPT in types
+        assert TaskType.ANALYZE_FRAMES not in types
+
+    def test_phase1_saves_manifest(self, tmp_path, monkeypatch):
+        """Phase 1 should save a manifest with sections."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        store.save_job(job)
+
+        lowres_dir = store.get_job_dir(job.id) / "lowres"
+        lowres_dir.mkdir(parents=True)
+        (lowres_dir / "test_lowres.mp4").write_bytes(b"fake video")
+
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_lowres",
+            lambda *a, **kw: {"id": "test", "title": "Test"},
+        )
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.get_transcript",
+            lambda *a, **kw: {
+                "language": "en",
+                "segments": [
+                    {"start": 0, "end": 120, "text": "Hello"},
+                    {"start": 120, "end": 240, "text": "World"},
+                ],
+            },
+        )
+
+        from visulize.pipeline.runner import _run_progressive_phase1
+        _run_progressive_phase1(job.id, store)
+
+        manifest = store.load_manifest(job.id)
+        assert manifest is not None
+        assert "sections" in manifest
+        assert manifest["video_meta"]["title"] == "Test"
+
+    def test_phase2_downloads_chunks_and_spawns_visual(self, tmp_path, monkeypatch):
+        """Phase 2 should download chunks and spawn ANALYZE_FRAMES tasks."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        job.highres_chunks = {"ready": [], "total": 1, "method": None}
+        store.save_job(job)
+
+        # Create a minimal manifest (as Phase 1 would)
+        sections = [Section(index=0, start=0.0, end=240.0, transcript="hello", keyframe_paths=[])]
+        store.save_manifest(job.id, sections, {
+            "title": "Test", "url": "", "duration": 240.0,
+            "total_sections": 1, "pipeline_version": "test",
+        })
+
+        # Mock download_chunk
+        chunk_dir = store.get_job_dir(job.id) / "highres_chunks"
+        chunk_dir.mkdir(parents=True)
+        fake_chunk = chunk_dir / "chunk_000.mp4"
+        fake_chunk.write_bytes(b"fake chunk")
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_chunk",
+            lambda *a, **kw: fake_chunk,
+        )
+
+        # Mock extract_keyframes
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.extract_keyframes",
+            lambda *a, **kw: [{"path": "/frame0.png"}],
+        )
+
+        from visulize.pipeline.runner import _run_progressive_phase2
+        _run_progressive_phase2(job.id, store)
+
+        job = store.load_job(job.id)
+        assert job.status == JobStatus.READY
+        assert job.progress == 1.0
+
+        # Verify ANALYZE_FRAMES tasks were spawned
+        tasks = store.load_tasks(job.id)
+        analyze_tasks = [t for t in tasks if t.type == TaskType.ANALYZE_FRAMES]
+        assert len(analyze_tasks) >= 1
+
+    def test_progressive_pipeline_error_handling(self, tmp_path, monkeypatch):
+        """Pipeline should set ERROR status on failure."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        store.save_job(job)
+
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_lowres",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("download failed")),
+        )
+
+        from visulize.pipeline.runner import run_progressive_pipeline
+        with pytest.raises(RuntimeError, match="download failed"):
+            run_progressive_pipeline(job.id, store)
+
+        job = store.load_job(job.id)
+        assert job.status == JobStatus.ERROR
+        assert "download failed" in job.error
