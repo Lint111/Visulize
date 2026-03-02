@@ -426,6 +426,19 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
                 for t in code_block_tasks
             }
 
+        # Inject equations from completed extract_equations tasks
+        equation_tasks = [
+            t for t in tasks
+            if t.type == TaskType.EXTRACT_EQUATIONS
+            and t.status == TaskStatus.COMPLETED
+            and t.result
+        ]
+        if equation_tasks:
+            ctx["equations"] = {
+                t.section_index: t.result
+                for t in equation_tasks
+            }
+
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
 

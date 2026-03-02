@@ -42,6 +42,10 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "terminal, slides, code overlays). Set code_language to the detected programming "
             "language and code_context to a brief description of what the code does. "
             "If no code visible, set contains_code_block=false and leave language/context as null. "
+            "EQUATION DETECTION: For each frame, set contains_equation=true if it shows "
+            "a mathematical formula, equation, or derivation (handwritten, typeset, or "
+            "slide content). Set equation_topic to describe what the equation represents. "
+            "If no equation visible, set contains_equation=false and leave topic as null. "
             "FRAME SELECTION: You receive up to 10 candidate frames. Evaluate each for: "
             "(a) visual uniqueness — does it show something different from other frames? "
             "(b) transcript alignment — does it illustrate what is being discussed? "
@@ -75,6 +79,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
                     "contains_code_block": False,
                     "code_language": "python|javascript|glsl|hlsl|bash|cpp|csharp|other|null",
                     "code_context": "Brief description of what the code does|null",
+                    "contains_equation": False,
+                    "equation_topic": "What the equation represents|null",
                 }
             ],
             "techniques_observed": ["Technique name 1", "Technique name 2"],
@@ -172,6 +178,31 @@ RESULT_SCHEMAS: dict[str, dict] = {
             }
         ],
         "summary": "Brief description of code patterns in this section",
+    },
+    TaskType.EXTRACT_EQUATIONS: {
+        "_description": "Extract mathematical formulas from flagged frames and render as LaTeX.",
+        "_prompt": (
+            "You are extracting mathematical equations visible in video frames. "
+            "For each flagged frame: "
+            "1. Read the equation/formula visible in the frame. "
+            "2. Render it in standard LaTeX notation (\\frac, \\sum, \\nabla, etc.). "
+            "3. Name the equation and describe what it represents. "
+            "4. List all variables with their meanings. "
+            "5. Mark incomplete equations as complete=false. "
+            "For handwritten equations, transcribe carefully. "
+            "Use display math style (suitable for $$ delimiters)."
+        ),
+        "equations": [
+            {
+                "latex": "A(\\mathbf{x}) = \\sum_i A_i \\frac{m}{\\rho_i} W(\\|\\mathbf{x} - \\mathbf{x}_i\\|, h)",
+                "name": "Equation name or title",
+                "description": "What this equation represents",
+                "variables": {"A_i": "property at particle i", "m": "mass"},
+                "frame_index": 0,
+                "complete": True,
+            }
+        ],
+        "summary": "Brief description of mathematical content in this section",
     },
     TaskType.SUMMARIZE_TRANSCRIPT: {
         "_description": "Summarize the transcript section concisely.",
@@ -311,7 +342,11 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Skill descriptions: 1 sentence, max 20 words. "
             "- Technique bullets: short canonical form (e.g., 'Voronoi Texture (Scale 1, Detail 0.5)'). "
             "- Principle descriptions: 1-2 sentences, tool-agnostic. "
-            "- No filler words or verbose explanations."
+            "- No filler words or verbose explanations. "
+            "For each skill, write a 'how_to' field: 2-3 sentences explaining concrete "
+            "implementation steps. Include specific function signatures, data structures, "
+            "or parameter values from the video. Do NOT repeat the description — how_to "
+            "should answer 'how do I build this?' while description answers 'what is this?'."
         ),
         "skill": {
             "skill_name": "Name of the primary skill taught",
@@ -325,6 +360,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
                         "id": "s1",
                         "name": "Skill name",
                         "description": "What this skill covers",
+                        "how_to": "2-3 sentences: concrete implementation steps with function signatures, data structures, or parameter values",
                         "techniques": ["Technique 1"],
                         "section_refs": [0, 100],
                     }

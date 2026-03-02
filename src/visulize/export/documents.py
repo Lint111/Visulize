@@ -1055,28 +1055,31 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     # -- Collected Code Examples -------------------------------------------
     code_blocks_ctx = context.get("code_blocks", {})
     if code_blocks_ctx:
-        lines.append("## Code Examples")
-        lines.append("")
+        all_blocks = []
         for si in sorted(code_blocks_ctx.keys()):
             cb = _normalize_code_blocks(code_blocks_ctx[si])
-            if not cb["code_blocks"]:
-                continue
             sec_title = idx_to_title.get(si, f"Section {si}")
-            if cb["summary"]:
-                lines.append(f"### {sec_title}")
-                lines.append("")
-                lines.append(cb["summary"])
-                lines.append("")
-            else:
-                lines.append(f"### {sec_title}")
-                lines.append("")
             for block in cb["code_blocks"]:
+                block = dict(block)
+                block["_section_title"] = sec_title
+                block["_section_index"] = si
+                all_blocks.append(block)
+
+        consolidated = _consolidate_code_blocks(all_blocks)
+
+        if consolidated:
+            lines.append("## Code Examples")
+            lines.append("")
+            for block in consolidated:
                 lang = block["language"]
                 context_desc = block["context"]
                 source = block["source"]
                 complete = block["complete"]
+                sec_title = block.get("_section_title", "")
 
                 meta_parts = [f"**Language:** {lang}"]
+                if sec_title:
+                    meta_parts.append(f"**Section:** {sec_title}")
                 if source != "visual":
                     meta_parts.append(f"**Source:** {source}")
                 if not complete:
@@ -1089,6 +1092,33 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                 lines.append("")
                 if context_desc:
                     lines.append(f"> {context_desc}")
+                    lines.append("")
+
+    # -- Mathematical Formulas ---------------------------------------------
+    equations_ctx = context.get("equations", {})
+    if equations_ctx:
+        lines.append("## Mathematical Formulas")
+        lines.append("")
+        for si in sorted(equations_ctx.keys()):
+            eq_data = _normalize_equations(equations_ctx[si])
+            if not eq_data["equations"]:
+                continue
+            sec_title = idx_to_title.get(si, f"Section {si}")
+            for eq in eq_data["equations"]:
+                lines.append(f"### {eq['name']} ({sec_title})")
+                lines.append("")
+                lines.append(f"$${eq['latex']}$$")
+                lines.append("")
+                if eq["description"]:
+                    lines.append(f"> {eq['description']}")
+                    lines.append("")
+                variables = eq.get("variables", {})
+                if variables:
+                    var_parts = [f"${k}$ = {v}" for k, v in variables.items()]
+                    lines.append(f"**Variables:** {', '.join(var_parts)}")
+                    lines.append("")
+                if not eq["complete"]:
+                    lines.append("*Note: partially visible in frame*")
                     lines.append("")
 
     # -- Generate TOC from rendered headings and replace placeholder --------
@@ -1183,6 +1213,69 @@ def _normalize_code_blocks(result: dict) -> dict:
         "code_blocks": normalized,
         "summary": result.get("summary", ""),
     }
+
+
+def _normalize_equations(result: dict) -> dict:
+    """Normalize extract_equations result."""
+    if not isinstance(result, dict):
+        return {"equations": [], "summary": ""}
+
+    equations = result.get("equations", result.get("formulas", []))
+    if not isinstance(equations, list):
+        equations = []
+
+    normalized = []
+    for eq in equations:
+        if not isinstance(eq, dict) or not eq.get("latex"):
+            continue
+        normalized.append({
+            "latex": eq["latex"].strip(),
+            "name": eq.get("name", "Equation"),
+            "description": eq.get("description", ""),
+            "variables": eq.get("variables", {}),
+            "frame_index": eq.get("frame_index"),
+            "complete": eq.get("complete", True),
+        })
+
+    return {
+        "equations": normalized,
+        "summary": result.get("summary", ""),
+    }
+
+
+def _extract_function_name(code: str) -> str | None:
+    """Extract the primary function name from a code block."""
+    m = re.search(
+        r'(?:public\s+|private\s+|protected\s+|internal\s+|static\s+)*'
+        r'(?:void|float|int|bool|string|Vector[234]|double|var|\w+)\s+'
+        r'(\w+)\s*\(',
+        code,
+    )
+    return m.group(1) if m else None
+
+
+def _consolidate_code_blocks(blocks: list[dict]) -> list[dict]:
+    """Deduplicate code blocks by function name, keeping the most complete version."""
+    if not blocks:
+        return []
+
+    by_name: dict[str, list[dict]] = {}
+    for block in blocks:
+        name = _extract_function_name(block["code"])
+        key = name if name else block["code"][:60]
+        by_name.setdefault(key, []).append(block)
+
+    consolidated = []
+    for name, versions in by_name.items():
+        if len(versions) == 1:
+            consolidated.append(versions[0])
+        else:
+            best = max(versions, key=lambda b: len(b["code"]))
+            best = dict(best)
+            ctx = best.get("context", "")
+            best["context"] = f"{ctx} (final version; evolved across {len(versions)} sections)".strip()
+            consolidated.append(best)
+    return consolidated
 
 
 def _extract_skill_parameters(context: dict) -> dict[str, list[str]]:
@@ -1327,6 +1420,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
             if sdesc:
                 lines.append(sdesc)
                 lines.append("")
+            how_to = s.get("how_to", "")
+            if how_to:
+                lines.append(how_to)
+                lines.append("")
             if techniques:
                 lines.append("**Techniques:**")
                 lines.append("")
@@ -1441,6 +1538,9 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 code_blocks_ctx = context.get("code_blocks", {})
                 if idx in code_blocks_ctx:
                     lines.append(f"  - *See `knowledge.md` for code examples*")
+                equations_ctx = context.get("equations", {})
+                if idx in equations_ctx:
+                    lines.append(f"  - *See `knowledge.md` for mathematical formulas*")
                 lines.append("")
     else:
         lines.append("No evidence frames available.")
