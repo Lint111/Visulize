@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from visulize.work.models import TaskType
+from visulize.work.models import Job, TaskType, TaskStatus
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
 from visulize.work.schemas import RESULT_SCHEMAS
+from visulize.storage import Storage
 
 
 class TestCodeBlockTaskType:
@@ -35,3 +38,98 @@ class TestCodeBlockSchemas:
         schema = RESULT_SCHEMAS[TaskType.EXTRACT_CODE_BLOCKS]
         assert "_prompt" in schema
         assert "OCR" in schema["_prompt"] or "code" in schema["_prompt"].lower()
+
+
+def _submit_and_collect(queue, store, task_id, job_id, result):
+    """Submit result and return newly spawned tasks."""
+    before_ids = {t.id for t in store.load_tasks(job_id)}
+    queue.submit_result(task_id, job_id, result=result)
+    after = store.load_tasks(job_id)
+    return [t for t in after if t.id not in before_ids]
+
+
+class TestCodeBlockSpawning:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_code_block_flagged_spawns_extract(self, tmp_path):
+        """Completing ANALYZE_FRAMES with contains_code_block=true spawns EXTRACT_CODE_BLOCKS."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=3,
+            context={
+                "frame_paths": ["/f0.png", "/f1.png", "/f2.png"],
+                "transcript": "here we write the shader code",
+            },
+        )
+        queue.claim(t.id, job.id)
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
+            "analysis": {
+                "section_topic": "Shader Code",
+                "frame_descriptions": [
+                    {"description": "Viewport", "contains_node_graph": False, "contains_code_block": False},
+                    {"description": "IDE with Python", "contains_node_graph": False,
+                     "contains_code_block": True, "code_language": "python", "code_context": "Shader parameter setup"},
+                    {"description": "Terminal output", "contains_node_graph": False,
+                     "contains_code_block": True, "code_language": "bash", "code_context": "Build commands"},
+                ],
+                "techniques_observed": ["Python scripting"],
+            }
+        })
+        cb_tasks = [t for t in new if t.type == TaskType.EXTRACT_CODE_BLOCKS]
+        assert len(cb_tasks) == 1
+        ctx = cb_tasks[0].context
+        assert len(ctx["flagged_frames"]) == 2
+        assert ctx["flagged_frames"][0]["frame_path"] == "/f1.png"
+        assert ctx["flagged_frames"][0]["code_language"] == "python"
+
+    def test_no_code_blocks_no_spawn(self, tmp_path):
+        """No EXTRACT_CODE_BLOCKS task if no frames contain code."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=0,
+            context={"frame_paths": ["/f0.png"], "transcript": "just talking"},
+        )
+        queue.claim(t.id, job.id)
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
+            "analysis": {
+                "section_topic": "Intro",
+                "frame_descriptions": [
+                    {"description": "Talking head", "contains_node_graph": False, "contains_code_block": False},
+                ],
+                "techniques_observed": [],
+            }
+        })
+        cb_tasks = [t for t in new if t.type == TaskType.EXTRACT_CODE_BLOCKS]
+        assert len(cb_tasks) == 0
+
+    def test_idempotent_no_duplicate_spawn(self, tmp_path):
+        """Should not spawn duplicate EXTRACT_CODE_BLOCKS for same section."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        queue.create_task(job.id, TaskType.EXTRACT_CODE_BLOCKS, section_index=3, context={"flagged_frames": []})
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES,
+            section_index=3,
+            context={"frame_paths": ["/f0.png"], "transcript": "code here"},
+        )
+        queue.claim(t.id, job.id)
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
+            "analysis": {
+                "section_topic": "Code",
+                "frame_descriptions": [
+                    {"description": "IDE", "contains_node_graph": False,
+                     "contains_code_block": True, "code_language": "python", "code_context": "test"},
+                ],
+                "techniques_observed": [],
+            }
+        })
+        cb_tasks = [t for t in new if t.type == TaskType.EXTRACT_CODE_BLOCKS]
+        assert len(cb_tasks) == 0
