@@ -7,8 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from visulize.work.models import TaskType
+from visulize.work.models import Job, TaskType, TaskStatus
 from visulize.work.schemas import RESULT_SCHEMAS
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
+from visulize.storage import Storage
 
 
 class TestCodeBlockConsolidation:
@@ -156,3 +159,65 @@ class TestEquationExtraction:
         schema = RESULT_SCHEMAS[TaskType.EXTRACT_EQUATIONS]
         assert "_prompt" in schema
         assert "LaTeX" in schema["_prompt"] or "latex" in schema["_prompt"].lower()
+
+
+def _submit_and_collect(queue, store, task_id, job_id, result):
+    before_ids = {t.id for t in store.load_tasks(job_id)}
+    queue.submit_result(task_id, job_id, result=result)
+    after = store.load_tasks(job_id)
+    return [t for t in after if t.id not in before_ids]
+
+
+class TestEquationSpawning:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_equation_flagged_spawns_extract(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=2,
+            context={"frame_paths": ["/f0.png", "/f1.png"], "transcript": "the SPH equation"},
+        )
+        queue.claim(t.id, job.id)
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
+            "analysis": {
+                "section_topic": "SPH Math",
+                "frame_descriptions": [
+                    {"description": "Viewport", "contains_node_graph": False,
+                     "contains_code_block": False, "contains_equation": False},
+                    {"description": "SPH formula", "contains_node_graph": False,
+                     "contains_code_block": False, "contains_equation": True,
+                     "equation_topic": "SPH interpolation"},
+                ],
+                "techniques_observed": ["SPH"],
+            }
+        })
+        eq_tasks = [t for t in new if t.type == TaskType.EXTRACT_EQUATIONS]
+        assert len(eq_tasks) == 1
+        assert eq_tasks[0].context["flagged_frames"][0]["equation_topic"] == "SPH interpolation"
+
+    def test_no_equations_no_spawn(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        t = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=0,
+            context={"frame_paths": ["/f0.png"], "transcript": "talking"},
+        )
+        queue.claim(t.id, job.id)
+        new = _submit_and_collect(queue, store, t.id, job.id, result={
+            "analysis": {
+                "section_topic": "Intro",
+                "frame_descriptions": [
+                    {"description": "Face", "contains_node_graph": False,
+                     "contains_code_block": False, "contains_equation": False},
+                ],
+                "techniques_observed": [],
+            }
+        })
+        eq_tasks = [t for t in new if t.type == TaskType.EXTRACT_EQUATIONS]
+        assert len(eq_tasks) == 0

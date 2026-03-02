@@ -394,6 +394,7 @@ class Scheduler:
             if fresh.type == TaskType.ANALYZE_FRAMES:
                 spawned.extend(self._try_spawn_node_graph_analysis(job_id, tasks, fresh))
                 spawned.extend(self._try_spawn_code_block_analysis(job_id, tasks, fresh))
+                spawned.extend(self._try_spawn_equation_extraction(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_generate_variants(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_extract_section_operations(job_id, tasks, fresh))
@@ -586,6 +587,53 @@ class Scheduler:
 
         task = self._queue.create_task(
             job_id, TaskType.EXTRACT_CODE_BLOCKS,
+            section_index=completed_task.section_index,
+            depends_on=[completed_task.id],
+            context={
+                "flagged_frames": flagged_frames,
+                "section_index": completed_task.section_index,
+                "transcript": completed_task.context.get("transcript", ""),
+                "section_topic": analysis.get("section_topic", "") if isinstance(analysis, dict) else "",
+            },
+        )
+        return [task]
+
+    def _try_spawn_equation_extraction(
+        self, job_id: str, tasks: list[Task], completed_task: Task
+    ) -> list[Task]:
+        """Spawn extract_equations for frames flagged as containing equations."""
+        result = completed_task.result or {}
+        analysis = result.get("analysis", result)
+        if isinstance(analysis, dict) and "analysis" in analysis and isinstance(analysis["analysis"], dict):
+            analysis = analysis["analysis"]
+
+        frame_descriptions = analysis.get("frame_descriptions", []) if isinstance(analysis, dict) else []
+        frame_paths = completed_task.context.get("frame_paths", [])
+
+        flagged_frames = []
+        for i, desc in enumerate(frame_descriptions):
+            if isinstance(desc, dict) and desc.get("contains_equation"):
+                if i < len(frame_paths):
+                    flagged_frames.append({
+                        "frame_path": frame_paths[i],
+                        "frame_index": i,
+                        "equation_topic": desc.get("equation_topic"),
+                        "description": desc.get("description", ""),
+                    })
+
+        if not flagged_frames:
+            return []
+
+        already_exists = any(
+            t.type == TaskType.EXTRACT_EQUATIONS
+            and t.section_index == completed_task.section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        task = self._queue.create_task(
+            job_id, TaskType.EXTRACT_EQUATIONS,
             section_index=completed_task.section_index,
             depends_on=[completed_task.id],
             context={
