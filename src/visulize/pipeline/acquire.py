@@ -64,10 +64,10 @@ def download_video(source: str, output_dir: Path) -> dict:
         ]
         logger.info("Downloading: %s", source)
         try:
-            tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=3600)
+            tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=7200)
         except subprocess.TimeoutExpired:
-            logger.error("yt-dlp download timed out after 3600s for %s", source)
-            raise RuntimeError(f"Download timed out after 3600s: {source}")
+            logger.error("yt-dlp download timed out after 7200s for %s", source)
+            raise RuntimeError(f"Download timed out after 7200s: {source}")
         info_files = list(output_dir.glob("*.info.json"))
         if info_files:
             return json.loads(info_files[0].read_text())
