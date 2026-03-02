@@ -15,7 +15,6 @@ from mcp.server.fastmcp import FastMCP
 from visulize.storage import Storage
 from visulize.work.models import Job, JobStatus, TaskType, TaskStatus
 from visulize.work.queue import WorkQueue
-from visulize.pipeline.runner import run_pipeline
 from visulize.pipeline.annotate import draw_annotations
 from visulize.pipeline.ocr import extract_text
 from visulize.export.summary import compile_summary
@@ -509,7 +508,7 @@ async def submit_video(
     Args:
         url_or_path: YouTube URL or local video file path.
         options: Optional dict with whisper_model, max_frames, chunk_seconds,
-                 scene_threshold, streaming (bool).  Overrides preset and env defaults.
+                 scene_threshold.  Overrides preset and env defaults.
         preset: Named quality preset — "fast", "default", "detailed", or "ultra".
                 Merged on top of environment defaults, overridden by explicit options.
     """
@@ -520,19 +519,14 @@ async def submit_video(
     job = Job.create(source=url_or_path, options=resolved)
     storage.save_job(job)
     loop = asyncio.get_event_loop()
-    if resolved.get("progressive", False):
-        from visulize.pipeline.runner import run_progressive_pipeline
-        future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
-    elif resolved.get("streaming", False):
-        from visulize.pipeline.runner import run_streaming_pipeline
-        future = loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
-    else:
-        future = loop.run_in_executor(_executor, run_pipeline, job.id, storage)
+    # Always use progressive pipeline — downloads low-res first for fast
+    # transcription, then fetches high-res chunks progressively.
+    from visulize.pipeline.runner import run_progressive_pipeline
+    future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
     _registry.register_pipeline(job.id, future)
     logger.info(
-        "Submitted job %s: %s (progressive=%s, streaming=%s, preset=%s, chunk_seconds=%s, max_frames=%s)",
-        job.id, url_or_path, resolved.get("progressive", False),
-        resolved.get("streaming", False),
+        "Submitted job %s: %s (preset=%s, chunk_seconds=%s, max_frames=%s)",
+        job.id, url_or_path,
         preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
     )
     return {"job_id": job.id, "status": "downloading"}
