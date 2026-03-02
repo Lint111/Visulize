@@ -1199,6 +1199,38 @@ class TestContentHashDedup:
         evidence_lines = [l for l in text.splitlines() if l.startswith("- [")]
         assert len(evidence_lines) == 1
 
+    def test_skill_evidence_no_double_timestamp(self, tmp_path):
+        """skill.md Evidence headers should not duplicate timestamps."""
+        job_dir = tmp_path / "job"
+        sec_dir = job_dir / "sections" / "000" / "keyframes"
+        sec_dir.mkdir(parents=True)
+        (sec_dir / "f0.png").write_bytes(b"frame 0")
+
+        output_dir = job_dir / "output"
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {},
+            "abstract": {},
+            "skill": {"skill_name": "Test Skill"},
+            "sections": [
+                {
+                    "section_index": 0,
+                    "keyframe_paths": [str(sec_dir / "f0.png")],
+                    "analysis": {"section_topic": "Step 1"},
+                    "summary": {"summary": "Summary", "timestamp_range": [30, 60]},
+                    "annotations": {"section_title": "Noise Setup (0:30-1:00)"},
+                },
+            ],
+        }
+        path = compile_skill_doc(context, output_dir)
+        text = path.read_text()
+        import re
+        doubled = re.findall(
+            r"\([0-9:]+[-\u2013][0-9:]+\).*\([0-9:]+[-\u2013][0-9:]+\)",
+            text,
+        )
+        assert len(doubled) == 0, f"Found doubled timestamps: {doubled}"
+
 
 class TestFuzzyDedupTechniques:
     def test_prefix_dedup(self):
@@ -1631,6 +1663,36 @@ class TestTopicIndexLinks:
         topic_section = text[topic_start:text.index("\n## ", topic_start + 1)]
         # Section numbers should be links like [0](#slug)
         assert "](#" in topic_section
+
+    def test_unresolved_section_refs_excluded(self, tmp_path):
+        """Topic index should not contain bare numbers for sections without headings."""
+        context = _make_rich_context()
+        # Inject a topic entry that references a non-existent section index
+        if "topic_index" in context:
+            from visulize.topic_index import TopicIndex
+            ti = context["topic_index"]
+            # Add a topic that only references a section not in the sections list
+            ti.add("phantom_technique", 9999, "technique")
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        if "## Key Topics" not in text:
+            return
+        topic_start = text.index("## Key Topics")
+        next_section = text.find("\n## ", topic_start + 1)
+        topic_section = text[topic_start:next_section] if next_section != -1 else text[topic_start:]
+        import re
+        # No bare numbers outside of links — all numbers should be inside [N](#slug)
+        for line in topic_section.splitlines():
+            if not line.startswith("|") or line.startswith("|--"):
+                continue
+            cells = line.split("|")
+            if len(cells) >= 4:
+                sections_cell = cells[3].strip()
+                if not sections_cell:
+                    continue
+                # Should not have bare number refs like "9999"
+                bare = re.findall(r'(?<!\[)\b\d{2,}\b(?!\])', sections_cell)
+                assert not bare, f"Found bare number refs in topic row: {bare} in '{line}'"
 
 
 class TestSkillSectionRefs:

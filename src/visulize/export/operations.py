@@ -147,15 +147,14 @@ def compile_operations(context: dict, output_dir: Path) -> Path:
                         param_name,
                     )
 
-    # Warn about dead operations (defined but never referenced)
+    # Remove dead operations (defined but never referenced by any sequence)
     dead_ops = op_ids - referenced_ops
-    for dead_id in sorted(dead_ops):
-        op_name = op_by_id[dead_id].get("name", dead_id)
-        logger.warning(
-            "Operation %r (%s) is defined but not referenced by any sequence",
-            dead_id,
-            op_name,
+    if dead_ops:
+        logger.info(
+            "Pruning %d dead operations not referenced by any sequence",
+            len(dead_ops),
         )
+        operations = [op for op in operations if isinstance(op, dict) and op.get("id") not in dead_ops]
 
     abstract_categories = context.get("abstract_categories", [])
 

@@ -812,9 +812,11 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     slug = idx_to_slug.get(s)
                     if slug:
                         sec_links.append(f"[{s}](#{slug})")
-                    else:
-                        sec_links.append(str(s))
+                    # Skip section indices with no rendered heading — bare
+                    # numbers add no navigational value.
                 sec_str = ", ".join(sec_links)
+                if not sec_links:
+                    continue  # skip topic rows with no linkable sections
                 lines.append(f"| {name} | {cat or '-'} | {sec_str} |")
             lines.append("")
 
@@ -1335,7 +1337,7 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     if sections:
         for section in sections:
             idx = section.get("section_index", 0)
-            sec_title = _section_title(section)
+            sec_title = _strip_trailing_timestamp(_section_title(section))
             ts_label = _timestamp_label(section)
             label = sec_title
             if ts_label:

@@ -282,7 +282,13 @@ class TestServerHandlers:
                 "summary": {"compiled_summary": "Summary text"},
                 "abstract": {},
                 "skill": {},
-                "sections": [],
+                "sections": [
+                    {
+                        "section_index": 0,
+                        "annotations": {"section_title": "Color Ramp Section"},
+                        "summary": {"summary": "test", "timestamp_range": [0, 10]},
+                    },
+                ],
             },
         )
         queue.claim(t.id, job.id)
