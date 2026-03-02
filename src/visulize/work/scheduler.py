@@ -197,21 +197,30 @@ class Scheduler:
         )
         self._storage.save_topic_index(job_id, idx)
 
-    def spawn_initial_tasks(self, job_id: str, sections: list[dict]) -> list[Task]:
-        """Create analyze_frames + summarize_transcript tasks for each section."""
+    def spawn_initial_tasks(
+        self, job_id: str, sections: list[dict], *, text_only: bool = False,
+    ) -> list[Task]:
+        """Create initial per-section tasks.
+
+        When *text_only* is True (progressive pipeline Phase 1), only
+        SUMMARIZE_TRANSCRIPT tasks are created — ANALYZE_FRAMES is deferred
+        until high-res keyframes are available in Phase 2.
+        """
         created = []
         for section in sections:
             idx = section["index"]
-            t_analyze = self._queue.create_task(
-                job_id, TaskType.ANALYZE_FRAMES,
-                section_index=idx,
-                context={
-                    "frame_paths": section["frame_paths"],
-                    "transcript": section["transcript"],
-                    "section_index": idx,
-                    "timestamp_range": section["timestamp_range"],
-                },
-            )
+            if not text_only:
+                t_analyze = self._queue.create_task(
+                    job_id, TaskType.ANALYZE_FRAMES,
+                    section_index=idx,
+                    context={
+                        "frame_paths": section["frame_paths"],
+                        "transcript": section["transcript"],
+                        "section_index": idx,
+                        "timestamp_range": section["timestamp_range"],
+                    },
+                )
+                created.append(t_analyze)
             t_summarize = self._queue.create_task(
                 job_id, TaskType.SUMMARIZE_TRANSCRIPT,
                 section_index=idx,
@@ -221,7 +230,32 @@ class Scheduler:
                     "timestamp_range": section["timestamp_range"],
                 },
             )
-            created.extend([t_analyze, t_summarize])
+            created.append(t_summarize)
+        return created
+
+    def spawn_visual_tasks(self, job_id: str, sections: list[dict]) -> list[Task]:
+        """Spawn ANALYZE_FRAMES tasks for sections that have keyframe_paths.
+
+        Used by the progressive pipeline Phase 2 to unlock visual analysis
+        as high-res chunks become available.
+        """
+        created = []
+        for section in sections:
+            kf = section.get("keyframe_paths", [])
+            if not kf:
+                continue
+            idx = section["index"]
+            t = self._queue.create_task(
+                job_id, TaskType.ANALYZE_FRAMES,
+                section_index=idx,
+                context={
+                    "frame_paths": kf,
+                    "transcript": section.get("transcript", ""),
+                    "section_index": idx,
+                    "timestamp_range": section.get("timestamp_range", []),
+                },
+            )
+            created.append(t)
         return created
 
     def _spawn_from_refined(self, job_id: str, refine_task: Task) -> list[Task]:

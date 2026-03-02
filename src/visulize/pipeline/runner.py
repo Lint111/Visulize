@@ -10,7 +10,9 @@ from visulize.storage import Storage
 from visulize.work.models import JobStatus, Section, TaskType
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
-from visulize.pipeline.acquire import download_video, get_transcript, extract_video_id
+from visulize.pipeline.acquire import (
+    download_video, download_lowres, download_chunk, get_transcript, extract_video_id,
+)
 from visulize.pipeline.segment import detect_scenes, build_sections
 from visulize.pipeline.extract import extract_keyframes
 from visulize.process_registry import set_current_job
@@ -413,3 +415,243 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         job.update_status(JobStatus.ERROR)
         job.error = str(e)
         storage.save_job(job)
+
+
+def run_progressive_pipeline(job_id: str, storage: Storage) -> None:
+    """Two-phase progressive pipeline: fast low-res start + chunked high-res.
+
+    Phase 1: Download low-res video, transcribe, build time chunks, spawn
+    text-based tasks (SUMMARIZE_TRANSCRIPT). Agents can start working within
+    ~3 minutes.
+
+    Phase 2: Download high-res video chunks in sequence, extract keyframes,
+    and progressively spawn ANALYZE_FRAMES tasks as chunks complete.
+    """
+    set_current_job(job_id)
+    job = storage.load_job(job_id)
+    if job is None:
+        logger.error("Job %s not found", job_id)
+        return
+
+    try:
+        _run_progressive_phase1(job_id, storage)
+        _run_progressive_phase2(job_id, storage)
+    except Exception as e:
+        logger.exception("[%s] Progressive pipeline failed: %s", job_id, e)
+        job = storage.load_job(job_id)
+        job.update_status(JobStatus.ERROR)
+        job.error = str(e)
+        storage.save_job(job)
+        raise
+
+
+def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
+    """Phase 1: Low-res download, transcribe, build chunks, spawn text tasks."""
+    job = storage.load_job(job_id)
+    job_dir = storage.get_job_dir(job_id)
+
+    # Download low-res
+    job.update_status(JobStatus.DOWNLOADING, progress=0.0)
+    storage.save_job(job)
+    logger.info("[%s] Phase 1: downloading low-res", job_id)
+    lowres_dir = job_dir / "lowres"
+    info = download_lowres(job.source, lowres_dir)
+
+    # Label the job directory with the video title
+    title = info.get("title", "")
+    if title:
+        job_dir = storage.set_job_label(job_id, title)
+        lowres_dir = job_dir / "lowres"  # update after rename
+
+    # Find the low-res video file
+    video_path = _find_video(lowres_dir, job.source, suffix="_lowres")
+    if video_path is None:
+        video_path = _find_video(lowres_dir, job.source)
+    if video_path is None:
+        raise RuntimeError(f"Low-res download produced no video file in {lowres_dir}")
+
+    # Transcribe
+    job.update_status(JobStatus.TRANSCRIBING, progress=0.1)
+    storage.save_job(job)
+    logger.info("[%s] Phase 1: transcribing", job_id)
+    whisper_model = job.options.get("whisper_model", "base")
+    transcript = get_transcript(lowres_dir, video_path, whisper_model)
+
+    # Build time-based chunks from transcript
+    job.update_status(JobStatus.SEGMENTING, progress=0.2)
+    storage.save_job(job)
+    from visulize.config import DEFAULTS
+    chunk_target = job.options.get("chunk_seconds", DEFAULTS["chunk_seconds"])
+    time_chunks = _build_time_chunks(transcript, chunk_target=chunk_target)
+    if not time_chunks:
+        time_chunks = [{"index": 0, "start": 0, "end": 1, "transcript": "", "dir_name": "000", "timestamp_range": [0, 1]}]
+    logger.info("[%s] Phase 1: %d time chunks", job_id, len(time_chunks))
+
+    # Save manifest (no keyframe_paths yet — those come in Phase 2)
+    section_models = [
+        Section(
+            index=c["index"],
+            start=c["start"],
+            end=c["end"],
+            transcript=c.get("transcript", ""),
+            keyframe_paths=[],
+        )
+        for c in time_chunks
+    ]
+    storage.save_manifest(
+        job_id, section_models,
+        {
+            "title": info.get("title", ""),
+            "url": job.source if job.source.startswith("http") else "",
+            "duration": info.get("duration"),
+            "total_sections": len(time_chunks),
+            "progressive": True,
+            "pipeline_version": __version__,
+        },
+    )
+
+    # Spawn text-only tasks (SUMMARIZE_TRANSCRIPT but not ANALYZE_FRAMES)
+    queue = WorkQueue(storage)
+    scheduler = Scheduler(queue, storage)
+    queue.set_scheduler(scheduler)
+
+    # Build section dicts for scheduler
+    section_dicts = []
+    for c in time_chunks:
+        section_dicts.append({
+            "index": c["index"],
+            "frame_paths": [],
+            "transcript": c.get("transcript", ""),
+            "timestamp_range": c.get("timestamp_range", [c["start"], c["end"]]),
+        })
+    scheduler.spawn_initial_tasks(job_id, section_dicts, text_only=True)
+
+    # Mark partial ready
+    job = storage.load_job(job_id)
+    job.update_status(JobStatus.PARTIAL_READY, progress=0.3)
+    job.highres_chunks = {"ready": [], "total": len(time_chunks), "method": None}
+    storage.save_job(job)
+    logger.info(
+        "[%s] Phase 1 complete: PARTIAL_READY, %d text tasks spawned",
+        job_id, len(section_dicts),
+    )
+
+
+def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
+    """Phase 2: Download high-res chunks, extract keyframes, unlock visual tasks."""
+    job = storage.load_job(job_id)
+    job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=0.3)
+    storage.save_job(job)
+
+    job_dir = storage.get_job_dir(job_id)
+    manifest = storage.load_manifest(job_id)
+    sections = manifest.get("sections", [])
+    chunks_info = job.highres_chunks or {"ready": [], "total": 0, "method": None}
+    total_chunks = chunks_info["total"]
+
+    if total_chunks == 0:
+        job.update_status(JobStatus.READY, progress=1.0)
+        storage.save_job(job)
+        return
+
+    # Rebuild chunk boundaries from sections
+    chunk_boundaries = []
+    for sec in sections:
+        start = sec.get("start", sec.get("timestamp_range", [0])[0] if sec.get("timestamp_range") else 0)
+        end = sec.get("end", sec.get("timestamp_range", [0, 0])[1] if sec.get("timestamp_range") else 0)
+        idx = sec.get("index", sec.get("section_index", len(chunk_boundaries)))
+        chunk_boundaries.append((idx, start, end))
+
+    chunks_dir = job_dir / "highres_chunks"
+    method_used = None
+
+    queue = WorkQueue(storage)
+    scheduler = Scheduler(queue, storage)
+    queue.set_scheduler(scheduler)
+
+    from visulize.config import DEFAULTS
+    max_frames = job.options.get("max_frames", DEFAULTS["max_frames"])
+
+    for chunk_idx, chunk_start, chunk_end in chunk_boundaries:
+        chunk_path = download_chunk(
+            source=job.source,
+            chunk_index=chunk_idx,
+            start=chunk_start,
+            end=chunk_end,
+            output_dir=chunks_dir,
+        )
+
+        if chunk_path is None:
+            # All chunk methods failed — fall back to full download
+            logger.warning("[%s] Chunk %d failed, falling back to full download", job_id, chunk_idx)
+            full_dir = job_dir / "fullres"
+            info = download_video(job.source, full_dir)
+            video_files = list(full_dir.glob("*.mp4"))
+            if not video_files:
+                raise RuntimeError("Full video download also failed")
+            chunk_path = video_files[0]
+            method_used = "full_download"
+            # Extract keyframes for ALL remaining sections from full video
+            remaining = [(ci, cs, ce) for ci, cs, ce in chunk_boundaries
+                         if ci not in (chunks_info.get("ready") or [])]
+            for ri, rs, re in remaining:
+                sec = next((s for s in sections if s.get("index", s.get("section_index")) == ri), None)
+                if sec is None:
+                    continue
+                sec_dir = job_dir / "sections" / f"{ri:03d}" / "keyframes"
+                sec_dir.mkdir(parents=True, exist_ok=True)
+                frames = extract_keyframes(chunk_path, sec, sec_dir, max_frames=max_frames)
+                sec_data = {
+                    "index": ri,
+                    "keyframe_paths": [f["path"] for f in frames],
+                    "transcript": sec.get("transcript", ""),
+                    "timestamp_range": [rs, re],
+                }
+                scheduler.spawn_visual_tasks(job_id, [sec_data])
+            break
+
+        if method_used is None:
+            method_used = "download_sections"
+
+        # Extract keyframes for sections within this chunk's time range
+        chunk_section = next(
+            (s for s in sections if s.get("index", s.get("section_index")) == chunk_idx),
+            None,
+        )
+        if chunk_section is not None:
+            sec_dir = job_dir / "sections" / f"{chunk_idx:03d}" / "keyframes"
+            sec_dir.mkdir(parents=True, exist_ok=True)
+            frames = extract_keyframes(chunk_path, chunk_section, sec_dir, max_frames=max_frames)
+            frame_paths = [f["path"] for f in frames]
+
+            # Spawn visual tasks for this section
+            sec_data = {
+                "index": chunk_idx,
+                "keyframe_paths": frame_paths,
+                "transcript": chunk_section.get("transcript", ""),
+                "timestamp_range": [chunk_start, chunk_end],
+            }
+            scheduler.spawn_visual_tasks(job_id, [sec_data])
+
+        # Update job progress
+        job = storage.load_job(job_id)
+        ready_chunks = list(job.highres_chunks.get("ready", []))
+        ready_chunks.append(chunk_idx)
+        job.highres_chunks = {
+            "ready": ready_chunks,
+            "total": total_chunks,
+            "method": method_used,
+        }
+        progress = 0.3 + 0.7 * (len(ready_chunks) / total_chunks)
+        job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=progress)
+        storage.save_job(job)
+        logger.info(
+            "[%s] Phase 2: chunk %d done (%d/%d)",
+            job_id, chunk_idx, len(ready_chunks), total_chunks,
+        )
+
+    # All chunks done — mark READY
+    job = storage.load_job(job_id)
+    job.update_status(JobStatus.READY, progress=1.0)
+    storage.save_job(job)
+    logger.info("[%s] Progressive pipeline complete", job_id)
