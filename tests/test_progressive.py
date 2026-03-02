@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from visulize.work.models import JobStatus, Job
+from visulize.work.models import JobStatus, Job, TaskType, TaskStatus, Section
+from visulize.work.queue import WorkQueue
+from visulize.work.scheduler import Scheduler
+from visulize.storage import Storage
 
 
 class TestProgressiveJobStatus:
@@ -151,3 +154,80 @@ class TestDownloadChunk:
             output_dir=tmp_path,
         )
         assert result is None
+
+
+class TestSchedulerProgressiveSpawning:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_text_only_spawns_summarize_but_not_analyze(self, tmp_path):
+        """text_only=True should spawn SUMMARIZE_TRANSCRIPT but not ANALYZE_FRAMES."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "frame_paths": ["/f0.png"], "transcript": "hello",
+             "timestamp_range": [0, 10]},
+            {"index": 1, "frame_paths": ["/f1.png"], "transcript": "world",
+             "timestamp_range": [10, 20]},
+        ]
+        tasks = scheduler.spawn_initial_tasks(job.id, sections, text_only=True)
+        types = [t.type for t in tasks]
+        assert TaskType.SUMMARIZE_TRANSCRIPT in types
+        assert TaskType.ANALYZE_FRAMES not in types
+        # Should have one REFINE_SCENES + one SUMMARIZE per section
+        assert len([t for t in tasks if t.type == TaskType.SUMMARIZE_TRANSCRIPT]) == 2
+
+    def test_text_only_false_still_spawns_analyze(self, tmp_path):
+        """text_only=False (default) should spawn both ANALYZE_FRAMES and SUMMARIZE."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "frame_paths": ["/f0.png"], "transcript": "hello",
+             "timestamp_range": [0, 10]},
+        ]
+        tasks = scheduler.spawn_initial_tasks(job.id, sections, text_only=False)
+        types = {t.type for t in tasks}
+        assert TaskType.ANALYZE_FRAMES in types
+        assert TaskType.SUMMARIZE_TRANSCRIPT in types
+
+    def test_default_text_only_is_false(self, tmp_path):
+        """Default behavior unchanged — analyze_frames still spawned."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "frame_paths": ["/f0.png"], "transcript": "hello",
+             "timestamp_range": [0, 10]},
+        ]
+        tasks = scheduler.spawn_initial_tasks(job.id, sections)
+        types = {t.type for t in tasks}
+        assert TaskType.ANALYZE_FRAMES in types
+
+    def test_spawn_visual_tasks_creates_analyze_frames(self, tmp_path):
+        """spawn_visual_tasks should create ANALYZE_FRAMES for sections with keyframes."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "keyframe_paths": ["/f0.png", "/f1.png"],
+             "transcript": "hello", "timestamp_range": [0, 10]},
+            {"index": 1, "keyframe_paths": ["/f2.png"],
+             "transcript": "world", "timestamp_range": [10, 20]},
+        ]
+        tasks = scheduler.spawn_visual_tasks(job.id, sections)
+        assert len(tasks) == 2
+        assert all(t.type == TaskType.ANALYZE_FRAMES for t in tasks)
+        assert tasks[0].context["frame_paths"] == ["/f0.png", "/f1.png"]
+
+    def test_spawn_visual_tasks_skips_empty_keyframes(self, tmp_path):
+        """Sections without keyframe_paths should be skipped."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        sections = [
+            {"index": 0, "keyframe_paths": [], "transcript": "hello",
+             "timestamp_range": [0, 10]},
+            {"index": 1, "keyframe_paths": ["/f.png"], "transcript": "world",
+             "timestamp_range": [10, 20]},
+        ]
+        tasks = scheduler.spawn_visual_tasks(job.id, sections)
+        assert len(tasks) == 1
+        assert tasks[0].section_index == 1
