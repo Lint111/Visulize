@@ -65,13 +65,16 @@ def _handle_get_job_status(job_id: str, storage: Storage) -> dict:
         return {"error": f"Job {job_id} not found"}
     queue = WorkQueue(storage)
     counts = queue.get_counts(job_id)
-    return {
+    result = {
         "job_id": job.id,
         "status": str(job.status),
         "progress": job.progress,
         "error": job.error,
         "tasks": counts,
     }
+    if job.highres_chunks is not None:
+        result["highres_chunks"] = job.highres_chunks
+    return result
 
 
 def _handle_list_jobs(storage: Storage) -> list[dict]:
@@ -504,15 +507,19 @@ async def submit_video(
     job = Job.create(source=url_or_path, options=resolved)
     storage.save_job(job)
     loop = asyncio.get_event_loop()
-    if resolved.get("streaming", False):
+    if resolved.get("progressive", False):
+        from visulize.pipeline.runner import run_progressive_pipeline
+        future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
+    elif resolved.get("streaming", False):
         from visulize.pipeline.runner import run_streaming_pipeline
         future = loop.run_in_executor(_executor, run_streaming_pipeline, job.id, storage)
     else:
         future = loop.run_in_executor(_executor, run_pipeline, job.id, storage)
     _registry.register_pipeline(job.id, future)
     logger.info(
-        "Submitted job %s: %s (streaming=%s, preset=%s, chunk_seconds=%s, max_frames=%s)",
-        job.id, url_or_path, resolved.get("streaming", False),
+        "Submitted job %s: %s (progressive=%s, streaming=%s, preset=%s, chunk_seconds=%s, max_frames=%s)",
+        job.id, url_or_path, resolved.get("progressive", False),
+        resolved.get("streaming", False),
         preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
     )
     return {"job_id": job.id, "status": "downloading"}

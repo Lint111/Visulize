@@ -369,3 +369,28 @@ class TestProgressivePipeline:
         job = store.load_job(job.id)
         assert job.status == JobStatus.ERROR
         assert "download failed" in job.error
+
+
+class TestServerProgressiveIntegration:
+    def test_get_job_status_includes_highres_chunks(self, tmp_path):
+        """get_job_status should include highres_chunks when job has them."""
+        from visulize.server import _handle_get_job_status
+
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="test.mp4")
+        job.highres_chunks = {"ready": [0, 1], "total": 5, "method": "download_sections"}
+        store.save_job(job)
+        result = _handle_get_job_status(job.id, store)
+        assert "highres_chunks" in result
+        assert result["highres_chunks"]["ready"] == [0, 1]
+        assert result["highres_chunks"]["total"] == 5
+
+    def test_get_job_status_omits_highres_chunks_when_none(self, tmp_path):
+        """get_job_status should not include highres_chunks when None."""
+        from visulize.server import _handle_get_job_status
+
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        result = _handle_get_job_status(job.id, store)
+        assert result.get("highres_chunks") is None
