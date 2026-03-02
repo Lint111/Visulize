@@ -1055,28 +1055,31 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     # -- Collected Code Examples -------------------------------------------
     code_blocks_ctx = context.get("code_blocks", {})
     if code_blocks_ctx:
-        lines.append("## Code Examples")
-        lines.append("")
+        all_blocks = []
         for si in sorted(code_blocks_ctx.keys()):
             cb = _normalize_code_blocks(code_blocks_ctx[si])
-            if not cb["code_blocks"]:
-                continue
             sec_title = idx_to_title.get(si, f"Section {si}")
-            if cb["summary"]:
-                lines.append(f"### {sec_title}")
-                lines.append("")
-                lines.append(cb["summary"])
-                lines.append("")
-            else:
-                lines.append(f"### {sec_title}")
-                lines.append("")
             for block in cb["code_blocks"]:
+                block = dict(block)
+                block["_section_title"] = sec_title
+                block["_section_index"] = si
+                all_blocks.append(block)
+
+        consolidated = _consolidate_code_blocks(all_blocks)
+
+        if consolidated:
+            lines.append("## Code Examples")
+            lines.append("")
+            for block in consolidated:
                 lang = block["language"]
                 context_desc = block["context"]
                 source = block["source"]
                 complete = block["complete"]
+                sec_title = block.get("_section_title", "")
 
                 meta_parts = [f"**Language:** {lang}"]
+                if sec_title:
+                    meta_parts.append(f"**Section:** {sec_title}")
                 if source != "visual":
                     meta_parts.append(f"**Source:** {source}")
                 if not complete:
@@ -1183,6 +1186,41 @@ def _normalize_code_blocks(result: dict) -> dict:
         "code_blocks": normalized,
         "summary": result.get("summary", ""),
     }
+
+
+def _extract_function_name(code: str) -> str | None:
+    """Extract the primary function name from a code block."""
+    m = re.search(
+        r'(?:public\s+|private\s+|protected\s+|internal\s+|static\s+)*'
+        r'(?:void|float|int|bool|string|Vector[234]|double|var|\w+)\s+'
+        r'(\w+)\s*\(',
+        code,
+    )
+    return m.group(1) if m else None
+
+
+def _consolidate_code_blocks(blocks: list[dict]) -> list[dict]:
+    """Deduplicate code blocks by function name, keeping the most complete version."""
+    if not blocks:
+        return []
+
+    by_name: dict[str, list[dict]] = {}
+    for block in blocks:
+        name = _extract_function_name(block["code"])
+        key = name if name else block["code"][:60]
+        by_name.setdefault(key, []).append(block)
+
+    consolidated = []
+    for name, versions in by_name.items():
+        if len(versions) == 1:
+            consolidated.append(versions[0])
+        else:
+            best = max(versions, key=lambda b: len(b["code"]))
+            best = dict(best)
+            ctx = best.get("context", "")
+            best["context"] = f"{ctx} (final version; evolved across {len(versions)} sections)".strip()
+            consolidated.append(best)
+    return consolidated
 
 
 def _extract_skill_parameters(context: dict) -> dict[str, list[str]]:
