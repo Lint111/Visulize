@@ -1437,6 +1437,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 if idx in node_graphs:
                     ng_title = _normalize_node_graph(node_graphs[idx])["graph_title"]
                     lines.append(f"  - *See `knowledge.md` for {ng_title} diagram*")
+                # Reference code examples if available
+                code_blocks_ctx = context.get("code_blocks", {})
+                if idx in code_blocks_ctx:
+                    lines.append(f"  - *See `knowledge.md` for code examples*")
                 lines.append("")
     else:
         lines.append("No evidence frames available.")

@@ -135,6 +135,35 @@ class TestCodeBlockSpawning:
         assert len(cb_tasks) == 0
 
 
+class TestCodeBlockServerIntegration:
+    def test_code_blocks_task_round_trip(self, tmp_path):
+        """EXTRACT_CODE_BLOCKS task should store and retrieve results correctly."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+
+        queue = WorkQueue(store)
+        t = queue.create_task(
+            job.id, TaskType.EXTRACT_CODE_BLOCKS,
+            section_index=0,
+            context={"flagged_frames": []},
+        )
+        queue.claim(t.id, job.id)
+        queue.submit_result(t.id, job.id, result={
+            "code_blocks": [
+                {"code": "print('hello')", "language": "python", "source": "visual",
+                 "context": "Hello world", "complete": True}
+            ],
+            "summary": "Basic Python",
+        })
+
+        tasks = store.load_tasks(job.id)
+        cb_tasks = [t for t in tasks if t.type == TaskType.EXTRACT_CODE_BLOCKS
+                     and t.status == TaskStatus.COMPLETED]
+        assert len(cb_tasks) == 1
+        assert cb_tasks[0].result["code_blocks"][0]["code"] == "print('hello')"
+
+
 class TestCodeBlockExport:
     def test_knowledge_doc_renders_code_examples(self, tmp_path):
         """knowledge.md should render code blocks when code_blocks context provided."""

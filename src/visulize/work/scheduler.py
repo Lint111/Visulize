@@ -139,6 +139,7 @@ class Scheduler:
         node_graphs: dict[int, dict] = {}
         variants_by_section: dict[int, list[dict]] = {}
         section_ops: dict[int, dict] = {}
+        code_blocks: dict[int, dict] = {}
 
         for t in tasks:
             if t.status != TaskStatus.COMPLETED or not t.result:
@@ -163,6 +164,8 @@ class Scheduler:
                     "sequence_name": seq.get("name", ""),
                     "step_count": len(seq.get("steps", [])),
                 }
+            elif t.type == TaskType.EXTRACT_CODE_BLOCKS:
+                code_blocks[si] = t.result
 
         enriched = []
         for s in sections_data:
@@ -174,6 +177,8 @@ class Scheduler:
                 entry["variant_findings"] = variants_by_section[si]
             if si in section_ops:
                 entry["operations_digest"] = section_ops[si]
+            if si in code_blocks:
+                entry["code_blocks"] = code_blocks[si]
             enriched.append(entry)
         return enriched
 
