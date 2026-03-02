@@ -608,6 +608,16 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
                     "timestamp_range": [rs, re],
                 }
                 scheduler.spawn_visual_tasks(job_id, [sec_data])
+            # Update progress for full-download fallback
+            job = storage.load_job(job_id)
+            all_indices = [ci for ci, _, _ in chunk_boundaries]
+            job.highres_chunks = {
+                "ready": all_indices,
+                "total": total_chunks,
+                "method": method_used,
+            }
+            job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=0.95)
+            storage.save_job(job)
             break
 
         if method_used is None:

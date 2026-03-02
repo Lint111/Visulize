@@ -351,6 +351,94 @@ class TestProgressivePipeline:
         analyze_tasks = [t for t in tasks if t.type == TaskType.ANALYZE_FRAMES]
         assert len(analyze_tasks) >= 1
 
+    def test_phase2_full_download_fallback_updates_ready_chunks(self, tmp_path, monkeypatch):
+        """When chunk download fails and full download is used, highres_chunks.ready should list all chunks."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        job.highres_chunks = {"ready": [], "total": 3, "method": None}
+        store.save_job(job)
+
+        # 3 sections
+        sections = [
+            Section(index=0, start=0.0, end=120.0, transcript="a", keyframe_paths=[]),
+            Section(index=1, start=120.0, end=240.0, transcript="b", keyframe_paths=[]),
+            Section(index=2, start=240.0, end=360.0, transcript="c", keyframe_paths=[]),
+        ]
+        store.save_manifest(job.id, sections, {
+            "title": "Test", "url": "", "duration": 360.0,
+            "total_sections": 3, "pipeline_version": "test",
+        })
+
+        # download_chunk returns None (all methods fail)
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_chunk",
+            lambda *a, **kw: None,
+        )
+
+        # download_video (full fallback) succeeds
+        full_dir = store.get_job_dir(job.id) / "fullres"
+        full_dir.mkdir(parents=True)
+        (full_dir / "test.mp4").write_bytes(b"full video")
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_video",
+            lambda *a, **kw: {"title": "Test"},
+        )
+
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.extract_keyframes",
+            lambda *a, **kw: [{"path": "/frame.png"}],
+        )
+
+        from visulize.pipeline.runner import _run_progressive_phase2
+        _run_progressive_phase2(job.id, store)
+
+        job = store.load_job(job.id)
+        assert job.status == JobStatus.READY
+        # The key fix: all chunk indices should be in ready list
+        assert sorted(job.highres_chunks["ready"]) == [0, 1, 2]
+        assert job.highres_chunks["method"] == "full_download"
+
+    def test_phase2_successful_chunks_updates_ready(self, tmp_path, monkeypatch):
+        """When chunks download successfully, highres_chunks.ready should track each one."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        job = Job.create(source="https://youtube.com/watch?v=test")
+        job.highres_chunks = {"ready": [], "total": 2, "method": None}
+        store.save_job(job)
+
+        sections = [
+            Section(index=0, start=0.0, end=120.0, transcript="a", keyframe_paths=[]),
+            Section(index=1, start=120.0, end=240.0, transcript="b", keyframe_paths=[]),
+        ]
+        store.save_manifest(job.id, sections, {
+            "title": "Test", "url": "", "duration": 240.0,
+            "total_sections": 2, "pipeline_version": "test",
+        })
+
+        chunk_dir = store.get_job_dir(job.id) / "highres_chunks"
+        chunk_dir.mkdir(parents=True)
+        (chunk_dir / "chunk_000.mp4").write_bytes(b"chunk0")
+        (chunk_dir / "chunk_001.mp4").write_bytes(b"chunk1")
+
+        call_count = [0]
+        def mock_download_chunk(*a, **kw):
+            idx = call_count[0]
+            call_count[0] += 1
+            return chunk_dir / f"chunk_{idx:03d}.mp4"
+
+        monkeypatch.setattr("visulize.pipeline.runner.download_chunk", mock_download_chunk)
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.extract_keyframes",
+            lambda *a, **kw: [{"path": "/frame.png"}],
+        )
+
+        from visulize.pipeline.runner import _run_progressive_phase2
+        _run_progressive_phase2(job.id, store)
+
+        job = store.load_job(job.id)
+        assert job.status == JobStatus.READY
+        assert sorted(job.highres_chunks["ready"]) == [0, 1]
+        assert job.highres_chunks["method"] == "download_sections"
+
     def test_progressive_pipeline_error_handling(self, tmp_path, monkeypatch):
         """Pipeline should set ERROR status on failure."""
         store = Storage(data_dir=str(tmp_path / "data"))
