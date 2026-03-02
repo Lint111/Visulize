@@ -38,6 +38,7 @@ class TaskType(StrEnum):
     CONSOLIDATE_TOPICS = "consolidate_topics"
     COMPILE_DOCUMENTS = "compile_documents"
     DISTILL_CHUNK = "distill_chunk"
+    EXTRACT_CODE_BLOCKS = "extract_code_blocks"
 
 
 class TaskStatus(StrEnum):

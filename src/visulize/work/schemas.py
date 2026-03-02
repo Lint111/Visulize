@@ -37,6 +37,11 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "UE Blueprints, Houdini VOPs, Substance Designer, etc.). Set node_graph_type "
             "and node_graph_software accordingly. If no node graph, set contains_node_graph=false "
             "and leave type/software as null. "
+            "CODE BLOCK DETECTION: For each frame, set contains_code_block=true if "
+            "it shows source code, terminal commands, or code snippets (IDE, text editor, "
+            "terminal, slides, code overlays). Set code_language to the detected programming "
+            "language and code_context to a brief description of what the code does. "
+            "If no code visible, set contains_code_block=false and leave language/context as null. "
             "FRAME SELECTION: You receive up to 10 candidate frames. Evaluate each for: "
             "(a) visual uniqueness — does it show something different from other frames? "
             "(b) transcript alignment — does it illustrate what is being discussed? "
@@ -67,6 +72,9 @@ RESULT_SCHEMAS: dict[str, dict] = {
                     "contains_node_graph": False,
                     "node_graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|other|null",
                     "node_graph_software": "Blender|Unreal|Houdini|Substance|null",
+                    "contains_code_block": False,
+                    "code_language": "python|javascript|glsl|hlsl|bash|cpp|csharp|other|null",
+                    "code_context": "Brief description of what the code does|null",
                 }
             ],
             "techniques_observed": ["Technique name 1", "Technique name 2"],
@@ -137,6 +145,33 @@ RESULT_SCHEMAS: dict[str, dict] = {
                 "purpose": "overview|detail|callout|comparison",
             }
         ],
+    },
+    TaskType.EXTRACT_CODE_BLOCKS: {
+        "_description": "Extract code blocks from flagged video frames using OCR and transcript cross-referencing.",
+        "_prompt": (
+            "You are extracting code shown in video tutorial frames. "
+            "For each flagged frame: "
+            "1. Read the code visible in the frame (use OCR / visual analysis). "
+            "2. Cross-reference with the transcript to fill in partially visible code. "
+            "3. Identify the programming language from syntax and context. "
+            "4. Determine if the code block is complete or cut off at edges. "
+            "5. Add context about what the code does and when it's used. "
+            "If the transcript mentions code not visible in frames, include it with source='transcript'. "
+            "Prefer accuracy over completeness — mark incomplete code as complete=false rather than guessing. "
+            "Format code with proper indentation. Remove line numbers if present in the frame."
+        ),
+        "code_blocks": [
+            {
+                "code": "The actual code text, properly formatted with indentation",
+                "language": "python|javascript|glsl|hlsl|bash|cpp|csharp|other",
+                "source": "visual|transcript|both",
+                "context": "What this code does / when it's used",
+                "frame_index": 0,
+                "timestamp": 125.5,
+                "complete": True,
+            }
+        ],
+        "summary": "Brief description of code patterns in this section",
     },
     TaskType.SUMMARIZE_TRANSCRIPT: {
         "_description": "Summarize the transcript section concisely.",

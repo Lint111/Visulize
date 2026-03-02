@@ -414,6 +414,19 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
                 for t in node_graph_tasks
             }
 
+        # Inject code blocks from completed extract_code_blocks tasks
+        code_block_tasks = [
+            t for t in tasks
+            if t.type == TaskType.EXTRACT_CODE_BLOCKS
+            and t.status == TaskStatus.COMPLETED
+            and t.result
+        ]
+        if code_block_tasks:
+            ctx["code_blocks"] = {
+                t.section_index: t.result
+                for t in code_block_tasks
+            }
+
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
 
