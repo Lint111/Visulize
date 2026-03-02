@@ -417,6 +417,59 @@ def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
         storage.save_job(job)
 
 
+def _download_to_ref_assets(source: str, job_dir: Path, storage: Storage) -> Path | None:
+    """Download full-res video to ref_assets for sharing across jobs.
+
+    Falls back to job-local fullres/ directory for local files.
+    Returns the video path, or None if download failed.
+    """
+    video_id = extract_video_id(source)
+    if video_id is not None:
+        ref_dir = storage.get_ref_dir(video_id)
+        if not storage.has_ref_video(video_id):
+            logger.info("Downloading full-res to shared ref_assets/%s", video_id)
+            download_video(source, ref_dir)
+        if storage.has_ref_video(video_id):
+            return storage.get_ref_video_path(video_id)
+
+    # Local file or ref_assets failed — download to job dir
+    full_dir = job_dir / "fullres"
+    download_video(source, full_dir)
+    video_files = list(full_dir.glob("*.mp4"))
+    return video_files[0] if video_files else None
+
+
+def _extract_and_spawn_all(
+    job_id: str,
+    storage: Storage,
+    video_path: Path,
+    sections: list[dict],
+    chunk_boundaries: list[tuple],
+    queue,
+    scheduler,
+    max_frames: int,
+) -> None:
+    """Extract keyframes from a full video for all sections and spawn visual tasks."""
+    job_dir = storage.get_job_dir(job_id)
+    for chunk_idx, chunk_start, chunk_end in chunk_boundaries:
+        sec = next(
+            (s for s in sections if s.get("index", s.get("section_index")) == chunk_idx),
+            None,
+        )
+        if sec is None:
+            continue
+        sec_dir = job_dir / "sections" / f"{chunk_idx:03d}" / "keyframes"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+        frames = extract_keyframes(video_path, sec, sec_dir, max_frames=max_frames)
+        sec_data = {
+            "index": chunk_idx,
+            "keyframe_paths": [f["path"] for f in frames],
+            "transcript": sec.get("transcript", ""),
+            "timestamp_range": [chunk_start, chunk_end],
+        }
+        scheduler.spawn_visual_tasks(job_id, [sec_data])
+
+
 def run_progressive_pipeline(job_id: str, storage: Storage) -> None:
     """Two-phase progressive pipeline: fast low-res start + chunked high-res.
 
@@ -446,36 +499,61 @@ def run_progressive_pipeline(job_id: str, storage: Storage) -> None:
 
 
 def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
-    """Phase 1: Low-res download, transcribe, build chunks, spawn text tasks."""
+    """Phase 1: Low-res download, transcribe, build chunks, spawn text tasks.
+
+    Reuses cached assets from ``ref_assets/<video_id>/`` when available:
+    - Cached transcript → skip low-res download + Whisper entirely
+    - Cached info.json → reuse title/duration metadata
+    """
     job = storage.load_job(job_id)
     job_dir = storage.get_job_dir(job_id)
-
-    # Download low-res
-    job.update_status(JobStatus.DOWNLOADING, progress=0.0)
-    storage.save_job(job)
-    logger.info("[%s] Phase 1: downloading low-res", job_id)
-    lowres_dir = job_dir / "lowres"
-    info = download_lowres(job.source, lowres_dir)
-
-    # Label the job directory with the video title
-    title = info.get("title", "")
-    if title:
-        job_dir = storage.set_job_label(job_id, title)
-        lowres_dir = job_dir / "lowres"  # update after rename
-
-    # Find the low-res video file
-    video_path = _find_video(lowres_dir, job.source, suffix="_lowres")
-    if video_path is None:
-        video_path = _find_video(lowres_dir, job.source)
-    if video_path is None:
-        raise RuntimeError(f"Low-res download produced no video file in {lowres_dir}")
-
-    # Transcribe
-    job.update_status(JobStatus.TRANSCRIBING, progress=0.1)
-    storage.save_job(job)
-    logger.info("[%s] Phase 1: transcribing", job_id)
+    video_id = extract_video_id(job.source)
     whisper_model = job.options.get("whisper_model", "base")
-    transcript = get_transcript(lowres_dir, video_path, whisper_model)
+
+    # Check ref_assets cache for transcript (most expensive to produce)
+    transcript = None
+    info = {}
+    if video_id is not None:
+        transcript = storage.load_ref_transcript(video_id)
+        if transcript is not None:
+            logger.info("[%s] Phase 1: reusing cached transcript for %s", job_id, video_id)
+            info = storage.get_ref_info(video_id) or {"title": "", "id": video_id}
+
+    if transcript is None:
+        # No cached transcript — download low-res and transcribe
+        job.update_status(JobStatus.DOWNLOADING, progress=0.0)
+        storage.save_job(job)
+        logger.info("[%s] Phase 1: downloading low-res", job_id)
+        lowres_dir = job_dir / "lowres"
+        info = download_lowres(job.source, lowres_dir)
+
+        # Label the job directory with the video title
+        title = info.get("title", "")
+        if title:
+            job_dir = storage.set_job_label(job_id, title)
+            lowres_dir = job_dir / "lowres"  # update after rename
+
+        # Find the low-res video file
+        video_path = _find_video(lowres_dir, job.source, suffix="_lowres")
+        if video_path is None:
+            video_path = _find_video(lowres_dir, job.source)
+        if video_path is None:
+            raise RuntimeError(f"Low-res download produced no video file in {lowres_dir}")
+
+        # Transcribe
+        job.update_status(JobStatus.TRANSCRIBING, progress=0.1)
+        storage.save_job(job)
+        logger.info("[%s] Phase 1: transcribing", job_id)
+        transcript = get_transcript(lowres_dir, video_path, whisper_model)
+
+        # Cache transcript in ref_assets for future reuse
+        if video_id is not None:
+            storage.save_ref_transcript(video_id, transcript)
+    else:
+        # Label the job directory with cached title
+        title = info.get("title", "")
+        if title:
+            job_dir = storage.set_job_label(job_id, title)
 
     # Build time-based chunks from transcript
     job.update_status(JobStatus.SEGMENTING, progress=0.2)
@@ -538,7 +616,12 @@ def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
 
 
 def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
-    """Phase 2: Download high-res chunks, extract keyframes, unlock visual tasks."""
+    """Phase 2: Download high-res chunks, extract keyframes, unlock visual tasks.
+
+    Checks ``ref_assets/<video_id>/`` for a cached full-res video first.
+    If found, uses it directly (no chunk downloads needed). Otherwise
+    tries chunked download, falling back to full download.
+    """
     job = storage.load_job(job_id)
     job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=0.3)
     storage.save_job(job)
@@ -562,15 +645,36 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
         idx = sec.get("index", sec.get("section_index", len(chunk_boundaries)))
         chunk_boundaries.append((idx, start, end))
 
-    chunks_dir = job_dir / "highres_chunks"
-    method_used = None
-
     queue = WorkQueue(storage)
     scheduler = Scheduler(queue, storage)
     queue.set_scheduler(scheduler)
 
     from visulize.config import DEFAULTS
     max_frames = job.options.get("max_frames", DEFAULTS["max_frames"])
+
+    # Check ref_assets for cached full-res video
+    video_id = extract_video_id(job.source)
+    cached_video = None
+    if video_id is not None and storage.has_ref_video(video_id):
+        cached_video = storage.get_ref_video_path(video_id)
+        logger.info("[%s] Phase 2: reusing cached full-res video from ref_assets/%s", job_id, video_id)
+
+    if cached_video is not None:
+        # Use cached video — extract keyframes for all sections directly
+        _extract_and_spawn_all(
+            job_id, storage, cached_video, sections, chunk_boundaries,
+            queue, scheduler, max_frames,
+        )
+        job = storage.load_job(job_id)
+        all_indices = [ci for ci, _, _ in chunk_boundaries]
+        job.highres_chunks = {"ready": all_indices, "total": total_chunks, "method": "ref_assets_cache"}
+        job.update_status(JobStatus.READY, progress=1.0)
+        storage.save_job(job)
+        logger.info("[%s] Phase 2 complete (cached ref_assets)", job_id)
+        return
+
+    chunks_dir = job_dir / "highres_chunks"
+    method_used = None
 
     for chunk_idx, chunk_start, chunk_end in chunk_boundaries:
         chunk_path = download_chunk(
@@ -584,30 +688,15 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
         if chunk_path is None:
             # All chunk methods failed — fall back to full download
             logger.warning("[%s] Chunk %d failed, falling back to full download", job_id, chunk_idx)
-            full_dir = job_dir / "fullres"
-            info = download_video(job.source, full_dir)
-            video_files = list(full_dir.glob("*.mp4"))
-            if not video_files:
+            video_path = _download_to_ref_assets(job.source, job_dir, storage)
+            if video_path is None:
                 raise RuntimeError("Full video download also failed")
-            chunk_path = video_files[0]
             method_used = "full_download"
             # Extract keyframes for ALL remaining sections from full video
-            remaining = [(ci, cs, ce) for ci, cs, ce in chunk_boundaries
-                         if ci not in (chunks_info.get("ready") or [])]
-            for ri, rs, re in remaining:
-                sec = next((s for s in sections if s.get("index", s.get("section_index")) == ri), None)
-                if sec is None:
-                    continue
-                sec_dir = job_dir / "sections" / f"{ri:03d}" / "keyframes"
-                sec_dir.mkdir(parents=True, exist_ok=True)
-                frames = extract_keyframes(chunk_path, sec, sec_dir, max_frames=max_frames)
-                sec_data = {
-                    "index": ri,
-                    "keyframe_paths": [f["path"] for f in frames],
-                    "transcript": sec.get("transcript", ""),
-                    "timestamp_range": [rs, re],
-                }
-                scheduler.spawn_visual_tasks(job_id, [sec_data])
+            _extract_and_spawn_all(
+                job_id, storage, video_path, sections, chunk_boundaries,
+                queue, scheduler, max_frames,
+            )
             # Update progress for full-download fallback
             job = storage.load_job(job_id)
             all_indices = [ci for ci, _, _ in chunk_boundaries]
