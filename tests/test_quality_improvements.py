@@ -132,3 +132,27 @@ class TestSkillDocHowTo:
         text = path.read_text()
         assert "Basic Skill" in text
         assert "Does stuff." in text
+
+
+class TestEquationExtraction:
+    def test_extract_equations_type_exists(self):
+        assert TaskType.EXTRACT_EQUATIONS == "extract_equations"
+
+    def test_analyze_frames_has_equation_detection_fields(self):
+        schema = RESULT_SCHEMAS[TaskType.ANALYZE_FRAMES]
+        frame_desc = schema["analysis"]["frame_descriptions"][0]
+        assert "contains_equation" in frame_desc
+        assert "equation_topic" in frame_desc
+
+    def test_extract_equations_schema_exists(self):
+        schema = RESULT_SCHEMAS[TaskType.EXTRACT_EQUATIONS]
+        assert "equations" in schema
+        eq = schema["equations"][0]
+        assert "latex" in eq
+        assert "name" in eq
+        assert "variables" in eq
+
+    def test_extract_equations_has_prompt(self):
+        schema = RESULT_SCHEMAS[TaskType.EXTRACT_EQUATIONS]
+        assert "_prompt" in schema
+        assert "LaTeX" in schema["_prompt"] or "latex" in schema["_prompt"].lower()

@@ -39,6 +39,7 @@ class TaskType(StrEnum):
     COMPILE_DOCUMENTS = "compile_documents"
     DISTILL_CHUNK = "distill_chunk"
     EXTRACT_CODE_BLOCKS = "extract_code_blocks"
+    EXTRACT_EQUATIONS = "extract_equations"
 
 
 class TaskStatus(StrEnum):
