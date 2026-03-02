@@ -108,6 +108,94 @@ def download_lowres(source: str, output_dir: Path) -> dict:
     return {"id": "unknown", "title": "Unknown"}
 
 
+def download_chunk(
+    source: str,
+    chunk_index: int,
+    start: float,
+    end: float,
+    output_dir: Path,
+) -> Path | None:
+    """Download a time-range chunk of a video.
+
+    Tries three methods in order:
+    1. yt-dlp --download-sections (for YouTube URLs)
+    2. FFmpeg with stream URL from yt-dlp --get-url (for YouTube URLs)
+    3. FFmpeg -ss/-to on local file or direct URL
+
+    Returns path to chunk file, or None if all methods fail.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    chunk_name = f"chunk_{chunk_index:03d}.mp4"
+    chunk_path = output_dir / chunk_name
+    is_url = source.startswith("http")
+
+    if is_url:
+        # Method 1: yt-dlp --download-sections
+        try:
+            section_spec = f"*{start}-{end}"
+            cmd = [
+                "yt-dlp",
+                *_ytdlp_auth_args(),
+                "--download-sections", section_spec,
+                "--format", "bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b",
+                "--merge-output-format", "mp4",
+                "-o", str(chunk_path),
+                source,
+            ]
+            logger.info(
+                "Chunk %d: trying yt-dlp --download-sections (%.0f-%.0f)",
+                chunk_index, start, end,
+            )
+            tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=1800)
+            if chunk_path.exists():
+                return chunk_path
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+            logger.info(
+                "Chunk %d: yt-dlp --download-sections failed, trying FFmpeg fallback",
+                chunk_index,
+            )
+
+        # Method 2: yt-dlp --get-url + FFmpeg range
+        try:
+            url_cmd = [
+                "yt-dlp",
+                *_ytdlp_auth_args(),
+                "--get-url",
+                "--format", "bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b",
+                source,
+            ]
+            url_result = tracked_subprocess(
+                url_cmd, check=True, capture_output=True, text=True, timeout=60,
+            )
+            stream_url = url_result.stdout.strip().split("\n")[0]
+            source = stream_url  # fall through to FFmpeg method
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            logger.warning(
+                "Chunk %d: yt-dlp --get-url failed, cannot extract stream URL",
+                chunk_index,
+            )
+            return None
+
+    # Method 3 (or fallback): FFmpeg direct range
+    try:
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", str(start),
+            "-to", str(end),
+            "-i", source,
+            "-c", "copy",
+            str(chunk_path),
+        ]
+        logger.info("Chunk %d: FFmpeg range download (%.0f-%.0f)", chunk_index, start, end)
+        tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=1800)
+        if chunk_path.exists():
+            return chunk_path
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        logger.warning("Chunk %d: FFmpeg range download failed", chunk_index)
+
+    return None
+
+
 def parse_vtt(vtt_path: Path) -> list[dict]:
     """Parse a WebVTT subtitle file into segments."""
     content = vtt_path.read_text(encoding="utf-8")
