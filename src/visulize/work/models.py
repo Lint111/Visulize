@@ -13,6 +13,8 @@ class JobStatus(StrEnum):
     TRANSCRIBING = "transcribing"
     SEGMENTING = "segmenting"
     EXTRACTING = "extracting"
+    PARTIAL_READY = "partial_ready"
+    DOWNLOADING_CHUNKS = "downloading_chunks"
     READY = "ready"
     ERROR = "error"
 
@@ -59,6 +61,7 @@ class Job:
     created_at: str
     updated_at: str
     error: str | None = None
+    highres_chunks: dict | None = None
 
     @classmethod
     def create(cls, source: str, options: dict | None = None) -> Job:
@@ -89,6 +92,7 @@ class Job:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "error": self.error,
+            "highres_chunks": self.highres_chunks,
         }
 
     @classmethod
@@ -102,6 +106,7 @@ class Job:
             created_at=d["created_at"],
             updated_at=d["updated_at"],
             error=d.get("error"),
+            highres_chunks=d.get("highres_chunks"),
         )
 
 
