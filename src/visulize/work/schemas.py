@@ -311,7 +311,11 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Skill descriptions: 1 sentence, max 20 words. "
             "- Technique bullets: short canonical form (e.g., 'Voronoi Texture (Scale 1, Detail 0.5)'). "
             "- Principle descriptions: 1-2 sentences, tool-agnostic. "
-            "- No filler words or verbose explanations."
+            "- No filler words or verbose explanations. "
+            "For each skill, write a 'how_to' field: 2-3 sentences explaining concrete "
+            "implementation steps. Include specific function signatures, data structures, "
+            "or parameter values from the video. Do NOT repeat the description — how_to "
+            "should answer 'how do I build this?' while description answers 'what is this?'."
         ),
         "skill": {
             "skill_name": "Name of the primary skill taught",
@@ -325,6 +329,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
                         "id": "s1",
                         "name": "Skill name",
                         "description": "What this skill covers",
+                        "how_to": "2-3 sentences: concrete implementation steps with function signatures, data structures, or parameter values",
                         "techniques": ["Technique 1"],
                         "section_refs": [0, 100],
                     }

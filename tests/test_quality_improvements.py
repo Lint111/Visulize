@@ -51,3 +51,78 @@ class TestCodeBlockConsolidation:
         ]
         result = _consolidate_code_blocks(blocks)
         assert len(result) == 2
+
+
+class TestSkillHowTo:
+    def test_extract_knowledge_schema_has_how_to(self):
+        """extract_knowledge skill entries should include how_to field."""
+        schema = RESULT_SCHEMAS[TaskType.EXTRACT_KNOWLEDGE]
+        skill_section = schema.get("skill", {})
+        skill_tree = skill_section.get("skill_tree", {})
+        skills_list = skill_tree.get("core_skills", [])
+        assert len(skills_list) > 0
+        skill_entry = skills_list[0]
+        assert "how_to" in skill_entry
+
+    def test_extract_knowledge_prompt_mentions_how_to(self):
+        schema = RESULT_SCHEMAS[TaskType.EXTRACT_KNOWLEDGE]
+        prompt = schema.get("_prompt", "")
+        assert "how_to" in prompt
+
+
+class TestSkillDocHowTo:
+    def test_skill_doc_renders_how_to(self, tmp_path):
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_skill_doc
+
+        context = _make_rich_context()
+        context["skill"] = {
+            "name": "Test Skill",
+            "difficulty": "intermediate",
+            "software": "Unity",
+            "prerequisites": ["Basic math"],
+            "core_skills": [
+                {
+                    "id": "s1",
+                    "name": "Particle Basics",
+                    "description": "Set up gravity-driven particles.",
+                    "how_to": "Create a Vector2[] positions array. In Update(), apply gravity via velocity += Vector2.down * g * dt, then integrate position += velocity * dt.",
+                    "techniques": ["Euler Integration"],
+                    "section_refs": [0],
+                }
+            ],
+            "optimization_skills": [],
+            "implementation_order": ["s1: Particle Basics"],
+            "transferable_concepts": ["Euler integration"],
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Vector2[] positions array" in text
+
+    def test_skill_doc_without_how_to_still_works(self, tmp_path):
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_skill_doc
+
+        context = _make_rich_context()
+        context["skill"] = {
+            "name": "Test Skill",
+            "difficulty": "beginner",
+            "software": "Unity",
+            "prerequisites": [],
+            "core_skills": [
+                {
+                    "id": "s1",
+                    "name": "Basic Skill",
+                    "description": "Does stuff.",
+                    "techniques": ["Technique A"],
+                    "section_refs": [0],
+                }
+            ],
+            "optimization_skills": [],
+            "implementation_order": ["s1: Basic Skill"],
+            "transferable_concepts": [],
+        }
+        path = compile_skill_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "Basic Skill" in text
+        assert "Does stuff." in text
