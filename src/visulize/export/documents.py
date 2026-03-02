@@ -1052,6 +1052,45 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"![{caption}]({fig_path})")
                 lines.append("")
 
+    # -- Collected Code Examples -------------------------------------------
+    code_blocks_ctx = context.get("code_blocks", {})
+    if code_blocks_ctx:
+        lines.append("## Code Examples")
+        lines.append("")
+        for si in sorted(code_blocks_ctx.keys()):
+            cb = _normalize_code_blocks(code_blocks_ctx[si])
+            if not cb["code_blocks"]:
+                continue
+            sec_title = idx_to_title.get(si, f"Section {si}")
+            if cb["summary"]:
+                lines.append(f"### {sec_title}")
+                lines.append("")
+                lines.append(cb["summary"])
+                lines.append("")
+            else:
+                lines.append(f"### {sec_title}")
+                lines.append("")
+            for block in cb["code_blocks"]:
+                lang = block["language"]
+                context_desc = block["context"]
+                source = block["source"]
+                complete = block["complete"]
+
+                meta_parts = [f"**Language:** {lang}"]
+                if source != "visual":
+                    meta_parts.append(f"**Source:** {source}")
+                if not complete:
+                    meta_parts.append("**Note:** partially visible")
+                lines.append(" | ".join(meta_parts))
+                lines.append("")
+                lines.append(f"```{lang}")
+                lines.append(block["code"])
+                lines.append("```")
+                lines.append("")
+                if context_desc:
+                    lines.append(f"> {context_desc}")
+                    lines.append("")
+
     # -- Generate TOC from rendered headings and replace placeholder --------
     toc_lines = ["## Table of Contents", ""]
     for line in lines:
@@ -1111,6 +1150,38 @@ def _normalize_node_graph(ng: dict) -> dict:
         "connections": ng.get("connections", []),
         "data_flow_description": ng.get("data_flow_description", ng.get("description", "")),
         "generated_figures": ng.get("generated_figures", ng.get("figures", [])),
+    }
+
+
+def _normalize_code_blocks(result: dict) -> dict:
+    """Normalize extract_code_blocks result into expected shape.
+
+    Accepts field name variations and normalizes language tags to lowercase.
+    """
+    if not isinstance(result, dict):
+        return {"code_blocks": [], "summary": ""}
+
+    blocks = result.get("code_blocks", result.get("code_examples", result.get("blocks", [])))
+    if not isinstance(blocks, list):
+        blocks = []
+
+    normalized = []
+    for block in blocks:
+        if not isinstance(block, dict) or not block.get("code"):
+            continue
+        normalized.append({
+            "code": block["code"].strip(),
+            "language": (block.get("language", "text") or "text").lower(),
+            "source": block.get("source", "visual"),
+            "context": block.get("context", ""),
+            "frame_index": block.get("frame_index"),
+            "timestamp": block.get("timestamp"),
+            "complete": block.get("complete", True),
+        })
+
+    return {
+        "code_blocks": normalized,
+        "summary": result.get("summary", ""),
     }
 
 

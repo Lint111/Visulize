@@ -133,3 +133,62 @@ class TestCodeBlockSpawning:
         })
         cb_tasks = [t for t in new if t.type == TaskType.EXTRACT_CODE_BLOCKS]
         assert len(cb_tasks) == 0
+
+
+class TestCodeBlockExport:
+    def test_knowledge_doc_renders_code_examples(self, tmp_path):
+        """knowledge.md should render code blocks when code_blocks context provided."""
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_knowledge_doc
+
+        context = _make_rich_context()
+        context["code_blocks"] = {
+            1: {
+                "code_blocks": [
+                    {
+                        "code": "shader.set_parameter('roughness', 0.5)\nshader.compile()",
+                        "language": "python",
+                        "source": "visual",
+                        "context": "Setting PBR material parameters",
+                        "frame_index": 0,
+                        "timestamp": 125.5,
+                        "complete": True,
+                    }
+                ],
+                "summary": "Python shader configuration code",
+            }
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Code Examples" in text
+        assert "```python" in text
+        assert "shader.set_parameter" in text
+        assert "Setting PBR material parameters" in text
+
+    def test_knowledge_doc_no_code_section_when_empty(self, tmp_path):
+        """No Code Examples section when no code_blocks in context."""
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_knowledge_doc
+
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Code Examples" not in text
+
+    def test_normalize_code_blocks_handles_variations(self):
+        """Normalization should accept field name variations."""
+        from visulize.export.documents import _normalize_code_blocks
+
+        result = _normalize_code_blocks({
+            "code_blocks": [{"code": "x = 1", "language": "Python"}],
+        })
+        assert len(result["code_blocks"]) == 1
+        assert result["code_blocks"][0]["language"] == "python"
+
+        result = _normalize_code_blocks({
+            "code_examples": [{"code": "y = 2", "language": "JS"}],
+        })
+        assert len(result["code_blocks"]) == 1
+
+        result = _normalize_code_blocks({})
+        assert result["code_blocks"] == []
