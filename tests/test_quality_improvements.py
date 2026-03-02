@@ -77,22 +77,25 @@ class TestSkillDocHowTo:
 
         context = _make_rich_context()
         context["skill"] = {
-            "name": "Test Skill",
+            "skill_name": "Test Skill",
+            "skill_category": "Programming",
             "difficulty": "intermediate",
-            "software": "Unity",
+            "software": ["Unity"],
             "prerequisites": ["Basic math"],
-            "core_skills": [
-                {
-                    "id": "s1",
-                    "name": "Particle Basics",
-                    "description": "Set up gravity-driven particles.",
-                    "how_to": "Create a Vector2[] positions array. In Update(), apply gravity via velocity += Vector2.down * g * dt, then integrate position += velocity * dt.",
-                    "techniques": ["Euler Integration"],
-                    "section_refs": [0],
-                }
-            ],
-            "optimization_skills": [],
-            "implementation_order": ["s1: Particle Basics"],
+            "skill_tree": {
+                "core_skills": [
+                    {
+                        "id": "s1",
+                        "name": "Particle Basics",
+                        "description": "Set up gravity-driven particles.",
+                        "how_to": "Create a Vector2[] positions array. In Update(), apply gravity via velocity += Vector2.down * g * dt, then integrate position += velocity * dt.",
+                        "techniques": ["Euler Integration"],
+                        "section_refs": [0],
+                    }
+                ],
+                "optimization_skills": [],
+            },
+            "steps": ["s1: Particle Basics"],
             "transferable_concepts": ["Euler integration"],
         }
         path = compile_skill_doc(context, tmp_path / "output")
@@ -105,21 +108,24 @@ class TestSkillDocHowTo:
 
         context = _make_rich_context()
         context["skill"] = {
-            "name": "Test Skill",
+            "skill_name": "Test Skill",
+            "skill_category": "Programming",
             "difficulty": "beginner",
-            "software": "Unity",
+            "software": ["Unity"],
             "prerequisites": [],
-            "core_skills": [
-                {
-                    "id": "s1",
-                    "name": "Basic Skill",
-                    "description": "Does stuff.",
-                    "techniques": ["Technique A"],
-                    "section_refs": [0],
-                }
-            ],
-            "optimization_skills": [],
-            "implementation_order": ["s1: Basic Skill"],
+            "skill_tree": {
+                "core_skills": [
+                    {
+                        "id": "s1",
+                        "name": "Basic Skill",
+                        "description": "Does stuff.",
+                        "techniques": ["Technique A"],
+                        "section_refs": [0],
+                    }
+                ],
+                "optimization_skills": [],
+            },
+            "steps": ["s1: Basic Skill"],
             "transferable_concepts": [],
         }
         path = compile_skill_doc(context, tmp_path / "output")

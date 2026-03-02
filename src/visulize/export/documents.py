@@ -1365,6 +1365,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
             if sdesc:
                 lines.append(sdesc)
                 lines.append("")
+            how_to = s.get("how_to", "")
+            if how_to:
+                lines.append(how_to)
+                lines.append("")
             if techniques:
                 lines.append("**Techniques:**")
                 lines.append("")
