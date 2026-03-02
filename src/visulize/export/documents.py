@@ -1094,6 +1094,33 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"> {context_desc}")
                     lines.append("")
 
+    # -- Mathematical Formulas ---------------------------------------------
+    equations_ctx = context.get("equations", {})
+    if equations_ctx:
+        lines.append("## Mathematical Formulas")
+        lines.append("")
+        for si in sorted(equations_ctx.keys()):
+            eq_data = _normalize_equations(equations_ctx[si])
+            if not eq_data["equations"]:
+                continue
+            sec_title = idx_to_title.get(si, f"Section {si}")
+            for eq in eq_data["equations"]:
+                lines.append(f"### {eq['name']} ({sec_title})")
+                lines.append("")
+                lines.append(f"$${eq['latex']}$$")
+                lines.append("")
+                if eq["description"]:
+                    lines.append(f"> {eq['description']}")
+                    lines.append("")
+                variables = eq.get("variables", {})
+                if variables:
+                    var_parts = [f"${k}$ = {v}" for k, v in variables.items()]
+                    lines.append(f"**Variables:** {', '.join(var_parts)}")
+                    lines.append("")
+                if not eq["complete"]:
+                    lines.append("*Note: partially visible in frame*")
+                    lines.append("")
+
     # -- Generate TOC from rendered headings and replace placeholder --------
     toc_lines = ["## Table of Contents", ""]
     for line in lines:
@@ -1184,6 +1211,34 @@ def _normalize_code_blocks(result: dict) -> dict:
 
     return {
         "code_blocks": normalized,
+        "summary": result.get("summary", ""),
+    }
+
+
+def _normalize_equations(result: dict) -> dict:
+    """Normalize extract_equations result."""
+    if not isinstance(result, dict):
+        return {"equations": [], "summary": ""}
+
+    equations = result.get("equations", result.get("formulas", []))
+    if not isinstance(equations, list):
+        equations = []
+
+    normalized = []
+    for eq in equations:
+        if not isinstance(eq, dict) or not eq.get("latex"):
+            continue
+        normalized.append({
+            "latex": eq["latex"].strip(),
+            "name": eq.get("name", "Equation"),
+            "description": eq.get("description", ""),
+            "variables": eq.get("variables", {}),
+            "frame_index": eq.get("frame_index"),
+            "complete": eq.get("complete", True),
+        })
+
+    return {
+        "equations": normalized,
         "summary": result.get("summary", ""),
     }
 
@@ -1483,6 +1538,9 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 code_blocks_ctx = context.get("code_blocks", {})
                 if idx in code_blocks_ctx:
                     lines.append(f"  - *See `knowledge.md` for code examples*")
+                equations_ctx = context.get("equations", {})
+                if idx in equations_ctx:
+                    lines.append(f"  - *See `knowledge.md` for mathematical formulas*")
                 lines.append("")
     else:
         lines.append("No evidence frames available.")

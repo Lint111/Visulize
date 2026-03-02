@@ -140,6 +140,7 @@ class Scheduler:
         variants_by_section: dict[int, list[dict]] = {}
         section_ops: dict[int, dict] = {}
         code_blocks: dict[int, dict] = {}
+        equations: dict[int, dict] = {}
 
         for t in tasks:
             if t.status != TaskStatus.COMPLETED or not t.result:
@@ -166,6 +167,8 @@ class Scheduler:
                 }
             elif t.type == TaskType.EXTRACT_CODE_BLOCKS:
                 code_blocks[si] = t.result
+            elif t.type == TaskType.EXTRACT_EQUATIONS:
+                equations[si] = t.result
 
         enriched = []
         for s in sections_data:
@@ -179,6 +182,8 @@ class Scheduler:
                 entry["operations_digest"] = section_ops[si]
             if si in code_blocks:
                 entry["code_blocks"] = code_blocks[si]
+            if si in equations:
+                entry["equations"] = equations[si]
             enriched.append(entry)
         return enriched
 

@@ -221,3 +221,52 @@ class TestEquationSpawning:
         })
         eq_tasks = [t for t in new if t.type == TaskType.EXTRACT_EQUATIONS]
         assert len(eq_tasks) == 0
+
+
+class TestEquationExport:
+    def test_knowledge_doc_renders_equations(self, tmp_path):
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_knowledge_doc
+
+        context = _make_rich_context()
+        context["equations"] = {
+            2: {
+                "equations": [
+                    {
+                        "latex": "A(\\mathbf{x}) = \\sum_i A_i \\frac{m}{\\rho_i} W",
+                        "name": "SPH Interpolation",
+                        "description": "Kernel-weighted property interpolation",
+                        "variables": {"A_i": "property at particle i", "m": "mass"},
+                        "frame_index": 0,
+                        "complete": True,
+                    }
+                ],
+                "summary": "Core SPH math",
+            }
+        }
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Mathematical Formulas" in text
+        assert "$$" in text
+        assert "\\sum_i" in text
+        assert "SPH Interpolation" in text
+
+    def test_knowledge_doc_no_equations_section_when_empty(self, tmp_path):
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_knowledge_doc
+
+        context = _make_rich_context()
+        path = compile_knowledge_doc(context, tmp_path / "output")
+        text = path.read_text()
+        assert "## Mathematical Formulas" not in text
+
+    def test_normalize_equations(self):
+        from visulize.export.documents import _normalize_equations
+
+        result = _normalize_equations({
+            "equations": [{"latex": "x=1", "name": "Test", "variables": {}}],
+        })
+        assert len(result["equations"]) == 1
+
+        result = _normalize_equations({})
+        assert result["equations"] == []
