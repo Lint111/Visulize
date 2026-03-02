@@ -227,8 +227,12 @@ def parse_vtt(vtt_path: Path) -> list[dict]:
 def transcribe_local(video_path: Path, model_size: str = "base") -> dict:
     """Transcribe video audio using faster-whisper (local)."""
     from faster_whisper import WhisperModel
-    logger.info("Transcribing with whisper model=%s: %s", model_size, video_path)
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    import ctranslate2
+    cuda_ok = "cuda" in ctranslate2.get_supported_compute_types("cuda") if hasattr(ctranslate2, "get_supported_compute_types") else False
+    device = "cuda" if cuda_ok else "cpu"
+    compute = "float16" if cuda_ok else "int8"
+    logger.info("Transcribing with whisper model=%s device=%s: %s", model_size, device, video_path)
+    model = WhisperModel(model_size, device=device, compute_type=compute)
     segments_iter, info = model.transcribe(str(video_path), word_timestamps=True)
     segments = []
     for seg in segments_iter:
