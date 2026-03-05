@@ -31,6 +31,7 @@ from visulize.server import (
     _truncate_poll_response,
     _parse_batch_file,
     _select_fields,
+    _validate_path_in_data_dir,
 )
 
 
@@ -510,10 +511,12 @@ class TestServerHandlers:
         truncated = _truncate_poll_response(response)
         assert truncated["tasks"][0]["context"] == {"small": "data"}
 
-    def test_parse_batch_file_dict_format(self, tmp_path):
+    def test_parse_batch_file_dict_format(self, tmp_path, monkeypatch):
         """_parse_batch_file should handle dict format {task_id: result}."""
         import json
+        import visulize.server as _srv
 
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
         data = {"task_1": {"key": "val1"}, "task_2": {"key": "val2"}}
         f = tmp_path / "results.json"
         f.write_text(json.dumps(data))
@@ -522,16 +525,35 @@ class TestServerHandlers:
         ids = {p["task_id"] for p in parsed}
         assert ids == {"task_1", "task_2"}
 
-    def test_parse_batch_file_list_format(self, tmp_path):
+    def test_parse_batch_file_list_format(self, tmp_path, monkeypatch):
         """_parse_batch_file should handle list format [{task_id, result}]."""
         import json
+        import visulize.server as _srv
 
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
         data = [{"task_id": "t1", "result": {"k": "v"}}]
         f = tmp_path / "results.json"
         f.write_text(json.dumps(data))
         parsed = _parse_batch_file(str(f))
         assert len(parsed) == 1
         assert parsed[0]["task_id"] == "t1"
+
+    def test_parse_batch_file_rejects_outside_data_dir(self, tmp_path, monkeypatch):
+        """_parse_batch_file must reject paths outside DATA_DIR."""
+        import json
+        import visulize.server as _srv
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        monkeypatch.setattr(_srv, "DATA_DIR", data_dir)
+
+        # Write the file outside DATA_DIR
+        outside = tmp_path / "secrets.json"
+        outside.write_text(json.dumps([{"task_id": "t1", "result": {}}]))
+
+        import pytest
+        with pytest.raises(ValueError, match="outside the allowed data directory"):
+            _parse_batch_file(str(outside))
 
     def test_export_reconstructs_sections_from_annotate_tasks(self, tmp_path):
         """When compile_documents has no sections (pyramid path), export should
@@ -604,7 +626,9 @@ def _make_frame(tmp_path, w=200, h=100):
 
 
 class TestFrameOpTools:
-    async def test_crop_frame(self, tmp_path):
+    async def test_crop_frame(self, tmp_path, monkeypatch):
+        import visulize.server as _srv
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
         from visulize.server import crop_frame
 
         frame = _make_frame(tmp_path)
@@ -613,7 +637,9 @@ class TestFrameOpTools:
         assert Path(result["cropped_path"]).exists()
         assert result["dimensions"] == [50, 50]
 
-    async def test_grid_split_frame(self, tmp_path):
+    async def test_grid_split_frame(self, tmp_path, monkeypatch):
+        import visulize.server as _srv
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
         from visulize.server import grid_split_frame
 
         frame = _make_frame(tmp_path)
@@ -622,7 +648,9 @@ class TestFrameOpTools:
         for tile in result["tiles"]:
             assert Path(tile["path"]).exists()
 
-    async def test_composite_frame(self, tmp_path):
+    async def test_composite_frame(self, tmp_path, monkeypatch):
+        import visulize.server as _srv
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
         from visulize.server import composite_frame
 
         frame = _make_frame(tmp_path)
@@ -632,6 +660,51 @@ class TestFrameOpTools:
         assert "output_path" in result
         assert Path(result["output_path"]).exists()
         assert result["operations_applied"] == 1
+
+
+class TestPathValidation:
+    """Tests for _validate_path_in_data_dir path-traversal protection."""
+
+    def test_path_inside_data_dir_is_accepted(self, tmp_path, monkeypatch):
+        import visulize.server as _srv
+        monkeypatch.setattr(_srv, "DATA_DIR", tmp_path)
+
+        inner = tmp_path / "jobs" / "abc123" / "frame.png"
+        inner.parent.mkdir(parents=True)
+        inner.touch()
+        result = _validate_path_in_data_dir(str(inner))
+        assert result == inner.resolve()
+
+    def test_path_outside_data_dir_raises(self, tmp_path, monkeypatch):
+        import pytest
+        import visulize.server as _srv
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        monkeypatch.setattr(_srv, "DATA_DIR", data_dir)
+
+        outside = tmp_path / "outside.png"
+        outside.touch()
+        with pytest.raises(ValueError, match="outside the allowed data directory"):
+            _validate_path_in_data_dir(str(outside))
+
+    def test_symlink_traversal_is_blocked(self, tmp_path, monkeypatch):
+        """A symlink that resolves outside DATA_DIR must be rejected."""
+        import pytest
+        import visulize.server as _srv
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        monkeypatch.setattr(_srv, "DATA_DIR", data_dir)
+
+        secret = tmp_path / "secret.txt"
+        secret.write_text("sensitive")
+        link = data_dir / "evil_link.txt"
+        link.symlink_to(secret)
+
+        # The resolved path of the symlink is outside data_dir
+        with pytest.raises(ValueError, match="outside the allowed data directory"):
+            _validate_path_in_data_dir(str(link))
 
 
 class TestSelectFields:

@@ -44,7 +44,7 @@ The server manages the work queue. An AI agent (Claude, GPT, etc.) connects via 
 Requires Python 3.11+, FFmpeg, and a CUDA GPU (optional, for faster Whisper transcription).
 
 ```bash
-git clone https://github.com/liory/Visulize.git
+git clone https://github.com/Lint111/Visulize.git
 cd Visulize
 uv sync           # or: pip install -e ".[dev]"
 ```
@@ -86,7 +86,7 @@ export_artifacts("job_id")                          # generate final documents
 uv run pytest tests/ -v
 ```
 
-## MCP Tools (18)
+## MCP Tools (26)
 
 | Tool | Description |
 |------|-------------|
@@ -99,15 +99,23 @@ uv run pytest tests/ -v
 | `poll_and_claim` | Poll + claim in one atomic call |
 | `submit_result` | Submit completed work, triggers downstream tasks |
 | `batch_submit` | Submit multiple results at once |
+| `batch_submit_from_file` | Submit multiple results from a JSON file in the data directory |
 | `unclaim_task` | Release a claimed task back to pending |
+| `batch_unclaim_tasks` | Release multiple claimed tasks back to pending |
 | `release_task` | Release with option to permanently fail |
+| `revert_task` | Revert a completed task to pending, clearing its result |
 | `fail_task` | Mark a task as permanently failed |
 | `get_task` | Get full task details by ID |
 | `search_tasks` | Search/filter tasks by type, status, section |
 | `get_manifest` | Get video metadata and section breakdown |
 | `annotate_frame` | Draw visual annotations on a keyframe |
+| `crop_frame` | Crop a rectangular region from a frame |
+| `grid_split_frame` | Split a frame into a grid of tiles |
+| `composite_frame` | Apply a chain of visual operations to a frame |
 | `run_ocr` | Extract text from a frame image |
 | `export_artifacts` | Compile final knowledge/skill/operations documents |
+| `cancel_job` | Cancel a running pipeline and kill child processes |
+| `server_health` | Check server health: active pipelines and uptime |
 
 ## Task Pipeline
 
@@ -180,8 +188,9 @@ Pipeline options (per-job, passed to `submit_video`):
 |--------|---------|-------------|
 | `whisper_model` | `base` | Whisper model size (base/small/medium/large) |
 | `scene_threshold` | `27.0` | Scene detection sensitivity |
-| `max_frames` | `3` | Max keyframes per section |
-| `streaming` | `false` | Enable streaming mode for incremental processing |
+| `max_frames` | `10` | Max keyframes per section |
+| `chunk_seconds` | `240` | Chunk duration for progressive download (seconds) |
+| `preset` | — | Named quality preset: `fast`, `default`, `detailed`, `ultra` |
 
 ## Architecture
 

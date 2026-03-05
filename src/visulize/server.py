@@ -55,6 +55,30 @@ def _get_storage() -> Storage:
     return Storage(data_dir=DATA_DIR)
 
 
+def _validate_path_in_data_dir(path: str | Path) -> Path:
+    """Resolve *path* and verify it lives inside DATA_DIR.
+
+    Prevents path-traversal attacks where an agent (or prompt injection) passes
+    an arbitrary filesystem path to a frame/file tool.  Symlinks are resolved
+    before comparison, so a symlink pointing outside DATA_DIR is rejected.
+
+    Raises
+    ------
+    ValueError
+        If *path* resolves to a location outside DATA_DIR.
+    """
+    resolved = Path(path).resolve()
+    data_dir_resolved = DATA_DIR.resolve()
+    try:
+        resolved.relative_to(data_dir_resolved)
+    except ValueError:
+        raise ValueError(
+            f"Path {path!r} is outside the allowed data directory. "
+            "Only paths within VISULIZE_DATA_DIR are permitted."
+        )
+    return resolved
+
+
 # --- Handler Logic (testable without MCP transport) ---
 
 
@@ -659,10 +683,15 @@ async def batch_submit(submissions: list[dict], job_id: str) -> dict:
 
 
 def _parse_batch_file(file_path: str) -> list[dict]:
-    """Parse a batch results file. Supports dict {task_id: result} or list [{task_id, result}]."""
+    """Parse a batch results file. Supports dict {task_id: result} or list [{task_id, result}].
+
+    The file must reside inside DATA_DIR to prevent path-traversal attacks.
+    """
     import json
-    from pathlib import Path
-    data = json.loads(Path(file_path).read_text())
+    safe_path = _validate_path_in_data_dir(file_path)
+    if not safe_path.exists():
+        raise FileNotFoundError(f"Batch file not found: {file_path}")
+    data = json.loads(safe_path.read_text())
     if isinstance(data, dict):
         return [{"task_id": tid, "result": result} for tid, result in data.items()]
     elif isinstance(data, list):
@@ -672,10 +701,10 @@ def _parse_batch_file(file_path: str) -> list[dict]:
 
 @mcp.tool()
 async def batch_submit_from_file(file_path: str, job_id: str) -> dict:
-    """Submit multiple task results from a local JSON file.
+    """Submit multiple task results from a local JSON file inside the data directory.
 
     Args:
-        file_path: Path to JSON file with results.
+        file_path: Path to JSON file with results. Must be inside VISULIZE_DATA_DIR.
         job_id: The job ID.
     """
     storage = _get_storage()
@@ -797,10 +826,11 @@ async def annotate_frame(frame_path: str, annotations: list[dict]) -> dict:
     """Draw bounding boxes, arrows, highlights, and labels on a frame.
 
     Args:
-        frame_path: Absolute path to the frame image.
+        frame_path: Path to the frame image (must be inside VISULIZE_DATA_DIR).
         annotations: List of annotation dicts. Each has "type" (box/arrow/highlight), coordinates, optional "label" and "color".
     """
-    output = draw_annotations(Path(frame_path), annotations)
+    safe_path = _validate_path_in_data_dir(frame_path)
+    output = draw_annotations(safe_path, annotations)
     return {"annotated_path": str(output)}
 
 
@@ -812,7 +842,7 @@ async def crop_frame(frame_path: str, x: int, y: int, w: int, h: int) -> dict:
     parameter panels, or individual node clusters.
 
     Args:
-        frame_path: Absolute path to the frame image.
+        frame_path: Path to the frame image (must be inside VISULIZE_DATA_DIR).
         x: Left edge of the crop region (pixels).
         y: Top edge of the crop region (pixels).
         w: Width of the crop region (pixels).
@@ -821,7 +851,8 @@ async def crop_frame(frame_path: str, x: int, y: int, w: int, h: int) -> dict:
     import cv2
     from visulize.pipeline.frame_ops import crop
 
-    output = crop(Path(frame_path), x=x, y=y, w=w, h=h)
+    safe_path = _validate_path_in_data_dir(frame_path)
+    output = crop(safe_path, x=x, y=y, w=w, h=h)
     img = cv2.imread(str(output))
     dims = [img.shape[1], img.shape[0]] if img is not None else [w, h]
     return {"cropped_path": str(output), "dimensions": dims}
@@ -835,13 +866,14 @@ async def grid_split_frame(frame_path: str, rows: int = 2, cols: int = 2) -> dic
     information-dense to read labels and parameter values.
 
     Args:
-        frame_path: Absolute path to the frame image.
+        frame_path: Path to the frame image (must be inside VISULIZE_DATA_DIR).
         rows: Number of rows in the grid (default 2).
         cols: Number of columns in the grid (default 2).
     """
     from visulize.pipeline.frame_ops import grid_split
 
-    tiles = grid_split(Path(frame_path), rows=rows, cols=cols)
+    safe_path = _validate_path_in_data_dir(frame_path)
+    tiles = grid_split(safe_path, rows=rows, cols=cols)
     return {"tiles": tiles}
 
 
@@ -859,12 +891,13 @@ async def composite_frame(frame_path: str, operations: list[dict]) -> dict:
     - numbered_callout: {"type": "numbered_callout", "points": [{"x": int, "y": int, "label": str}]}
 
     Args:
-        frame_path: Absolute path to the source frame.
+        frame_path: Path to the source frame (must be inside VISULIZE_DATA_DIR).
         operations: List of operation dicts to apply in sequence.
     """
     from visulize.pipeline.frame_ops import composite as _composite
 
-    output = _composite(Path(frame_path), operations)
+    safe_path = _validate_path_in_data_dir(frame_path)
+    output = _composite(safe_path, operations)
     return {"output_path": str(output), "operations_applied": len(operations)}
 
 
@@ -873,9 +906,10 @@ async def run_ocr(frame_path: str) -> dict:
     """Run OCR on a video frame to extract visible text.
 
     Args:
-        frame_path: Absolute path to the frame image.
+        frame_path: Path to the frame image (must be inside VISULIZE_DATA_DIR).
     """
-    regions = extract_text(Path(frame_path))
+    safe_path = _validate_path_in_data_dir(frame_path)
+    regions = extract_text(safe_path)
     return {"regions": regions}
 
 
