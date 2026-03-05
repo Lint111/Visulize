@@ -19,11 +19,10 @@ _COOKIES_PATH = os.environ.get("YTDLP_COOKIES", "")
 
 
 def _ytdlp_auth_args() -> list[str]:
-    """Return yt-dlp flags for YouTube authentication (cookies, JS runtime)."""
+    """Return yt-dlp flags for YouTube authentication (cookies)."""
     args: list[str] = []
     if _COOKIES_PATH and Path(_COOKIES_PATH).is_file():
         args += ["--cookies", _COOKIES_PATH]
-    args += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     return args
 
 

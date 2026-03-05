@@ -29,7 +29,7 @@ refine_scenes → analyze_frames + summarize_transcript → annotate_section
 
 | File | Purpose |
 |------|---------|
-| `src/visulize/server.py` | 18 MCP tools, thread pool, per-job locking |
+| `src/visulize/server.py` | 26 MCP tools, thread pool, per-job locking |
 | `src/visulize/storage.py` | Flat-file JSON with atomic writes, JSON error recovery |
 | `src/visulize/work/queue.py` | Task CRUD, state transitions, batch ops |
 | `src/visulize/work/scheduler.py` | Dependency graph, cascading task spawning |
