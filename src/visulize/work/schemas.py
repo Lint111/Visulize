@@ -234,7 +234,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "be listed as techniques. "
             "NON-TECHNICAL SECTIONS: If this section contains NO actionable technique "
             "(only announcements, schedule, community content, patron updates), prefix "
-            "the section_title with '[META] '."
+            "the section_title with '[META] '. "
+            "ANNOTATION PRECISION: Each bounding box must target a SPECIFIC UI element "
+            "(tool panel, parameter field, mesh region, menu item) — never 'the viewport'. "
+            "Maximum box area: 40% of frame (w * h <= 0.4 in normalized coords). "
+            "If the relevant region is larger, use MULTIPLE smaller boxes. "
+            "COLOR CODING: cyan = tool/action being used, yellow = parameter/value being set, "
+            "green = result/output of the operation. "
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
@@ -618,7 +624,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "4. For frames showing important values: use annotate_frame to add numbered "
             "   callouts highlighting key parameters, settings, or UI elements. "
             "5. Create at least 1 variant per keyframe, up to 4 variants per keyframe. "
-            "Return the list of all generated variant paths with descriptions of what each shows."
+            "Return the list of all generated variant paths with descriptions of what each shows. "
+            "PRIORITY RULES: "
+            "6. For frames showing important parameter values or settings: MUST generate a "
+            "   crop_frame isolating the parameter panel (Channel Box, Properties, Node Editor). "
+            "7. For frames with dense UI or important techniques: MUST generate an annotate_frame "
+            "   variant with numbered callouts pointing to specific elements. "
+            "8. For node graph frames: MUST generate a crop_frame isolating the graph panel. "
         ),
         "variants": [
             {
@@ -645,8 +657,18 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "4. Node connections if visible (source → target with socket names). "
             "5. Any workflow step or technique being demonstrated. "
             "Be PRECISE — this focused view exists specifically to extract details that "
-            "were too small or dense to read in the full frame. Report exact values."
+            "were too small or dense to read in the full frame. Report exact values. "
+            "IMPORTANCE SCORING: Rate this variant's value on a 1-5 scale: "
+            "5 = Reveals specific parameter values, exact node connections, or technique not visible in full frame. "
+            "4 = Shows important UI panel state or tool configuration. "
+            "3 = Provides useful context (mesh topology detail, scene organization). "
+            "2 = Confirms what is already visible in the full keyframe. "
+            "1 = Generic viewport angle or redundant crop. "
+            "Be honest — most grid tiles of generic viewport are 1-2. "
+            "Crops of parameter panels with readable values are 4-5."
         ),
+        "importance": "1-5 integer rating of this variant's analytical value",
+        "importance_rationale": "One sentence explaining the rating",
         "findings": {
             "readable_text": ["Exact text/values visible in the variant"],
             "ui_elements": [

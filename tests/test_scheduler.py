@@ -1622,6 +1622,37 @@ class TestTrimSection:
         assert trimmed["summary"]["text"] == "x"
 
 
+class TestTrimSectionPreservesAnnotations:
+    """Verify COMPILE_DOCUMENTS trim preserves data needed for rendering."""
+
+    def test_trim_compile_documents_preserves_annotations(self):
+        from visulize.work.scheduler import _trim_section
+        from visulize.work.models import TaskType
+
+        section = {
+            "section_index": 0,
+            "keyframe_paths": ["/tmp/f.png"],
+            "analysis": {
+                "annotations": [{"type": "box", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4, "label": "test"}],
+                "frame_descriptions": ["desc"],
+                "selected_frames": [0],
+                "techniques_observed": ["Smooth Mesh"],
+            },
+            "variant_findings": [
+                {"importance": 5, "variant_path": "/tmp/v.png", "description": "test"},
+            ],
+        }
+        trimmed = _trim_section(section, TaskType.COMPILE_DOCUMENTS)
+        # annotations must survive for rendering
+        assert "annotations" in trimmed["analysis"]
+        assert len(trimmed["analysis"]["annotations"]) == 1
+        # variant_findings must survive for tiered rendering
+        assert "variant_findings" in trimmed
+        # frame_descriptions and selected_frames should still be trimmed (they're heavy)
+        assert "frame_descriptions" not in trimmed["analysis"]
+        assert "selected_frames" not in trimmed["analysis"]
+
+
 class TestBuildSectionsData:
     """Tests for Scheduler._build_sections_data."""
 
@@ -1909,3 +1940,57 @@ class TestPyramidDistillation:
         assert "distilled_chunks" in cs.context
         assert len(cs.context["distilled_chunks"]) == 2
         assert cs.context["distilled_chunks"][0]["topics"] == ["T1"]
+
+
+class TestEnrichSectionsVariantFields:
+    """Verify variant enrichment preserves importance, variant_path, and ui_elements."""
+
+    def test_enrich_preserves_importance(self):
+        from visulize.work.models import Task, TaskType, TaskStatus
+        from visulize.work.scheduler import Scheduler
+
+        scheduler = Scheduler.__new__(Scheduler)
+        sections = [{"section_index": 0}]
+        tasks = [
+            Task(
+                id="v1", job_id="j1", type=TaskType.ANALYZE_VARIANT,
+                status=TaskStatus.COMPLETED, section_index=0,
+                depends_on=[],
+                context={"variant_path": "/tmp/crop.png", "variant_type": "crop"},
+                result={
+                    "findings": {
+                        "detail_notes": "Shows taper value",
+                        "techniques_observed": ["Extrude Along Curve"],
+                        "ui_elements": [{"element_type": "parameter", "name": "Taper", "values": {"taper": "0.03"}}],
+                    },
+                    "importance": 4,
+                    "importance_rationale": "Reveals exact taper parameter",
+                },
+            ),
+        ]
+        enriched = scheduler._enrich_sections(sections, tasks)
+        vf = enriched[0]["variant_findings"][0]
+        assert vf["importance"] == 4
+        assert vf["variant_path"] == "/tmp/crop.png"
+        assert len(vf["ui_elements"]) == 1
+        assert vf["ui_elements"][0]["name"] == "Taper"
+
+    def test_enrich_defaults_importance_to_3(self):
+        from visulize.work.models import Task, TaskType, TaskStatus
+        from visulize.work.scheduler import Scheduler
+
+        scheduler = Scheduler.__new__(Scheduler)
+        sections = [{"section_index": 0}]
+        tasks = [
+            Task(
+                id="v1", job_id="j1", type=TaskType.ANALYZE_VARIANT,
+                status=TaskStatus.COMPLETED, section_index=0,
+                depends_on=[],
+                context={"variant_type": "grid_tile"},
+                result={"findings": {"detail_notes": "viewport", "techniques_observed": []}},
+            ),
+        ]
+        enriched = scheduler._enrich_sections(sections, tasks)
+        vf = enriched[0]["variant_findings"][0]
+        assert vf["importance"] == 3  # default when not provided
+        assert vf["variant_path"] == ""  # default when not provided

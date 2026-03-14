@@ -84,7 +84,6 @@ _TRIM_RULES: dict[str, set[str]] = {
     },
     TaskType.COMPILE_DOCUMENTS: {
         "analysis.frame_descriptions", "analysis.selected_frames",
-        "analysis.annotations",
     },
     TaskType.DISTILL_CHUNK: {
         "analysis.frame_descriptions", "analysis.selected_frames",
@@ -151,10 +150,14 @@ class Scheduler:
             if t.type == TaskType.ANALYZE_NODE_GRAPH:
                 node_graphs[si] = t.result
             elif t.type == TaskType.ANALYZE_VARIANT:
+                findings = t.result.get("findings", {})
                 variants_by_section.setdefault(si, []).append({
                     "variant_type": t.context.get("variant_type", ""),
-                    "description": t.result.get("description", t.result.get("findings", {}).get("detail_notes", "")),
-                    "key_observations": t.result.get("key_observations", t.result.get("findings", {}).get("techniques_observed", [])),
+                    "variant_path": t.context.get("variant_path", ""),
+                    "description": t.result.get("description", findings.get("detail_notes", "")),
+                    "key_observations": t.result.get("key_observations", findings.get("techniques_observed", [])),
+                    "importance": t.result.get("importance", 3),
+                    "ui_elements": findings.get("ui_elements", []),
                 })
             elif t.type == TaskType.EXTRACT_SECTION_OPERATIONS:
                 ops = t.result.get("operations", [])

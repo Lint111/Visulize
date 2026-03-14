@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 from pathlib import Path
 
 logger = logging.getLogger("visulize.export.documents")
@@ -264,6 +265,18 @@ def _render_annotated_frames(
             ):
                 frame_anns = all_annotations
 
+            # Warn about oversized annotations
+            for a in frame_anns:
+                a_w = a.get("w", 0)
+                a_h = a.get("h", 0)
+                if isinstance(a_w, (int, float)) and isinstance(a_h, (int, float)):
+                    coverage = a_w * a_h
+                    if coverage > 0.5:
+                        logger.warning(
+                            "Oversized annotation on S%d:F%d — %.0f%% coverage (label: %s)",
+                            idx, j, coverage * 100, a.get("label", "?"),
+                        )
+
             if not source.exists() or not frame_anns:
                 frame_outputs.append(resolved)
                 continue
@@ -291,6 +304,121 @@ def _render_annotated_frames(
         result[key] = frame_outputs
 
     return result
+
+
+def _render_variant_evidence(
+    sections: list[dict], output_dir: Path, quality_map: dict[int, dict],
+) -> dict[str, list[dict]]:
+    """Render variant findings tiered by importance.
+
+    Returns a mapping of ``"S{idx}"`` to a list of dicts with keys:
+    ``path`` (str or None), ``description`` (str), ``ui_elements`` (list),
+    ``importance`` (int), ``render_mode`` ("image" | "text" | "skip").
+    """
+    annotated_dir = output_dir / "annotated"
+    annotated_dir.mkdir(parents=True, exist_ok=True)
+
+    result: dict[str, list[dict]] = {}
+
+    for section in sections:
+        idx = section.get("section_index", 0)
+        key = f"S{idx}"
+        findings = section.get("variant_findings", [])
+        quality = quality_map.get(idx, {})
+        tier = quality.get("quality_tier", "medium")
+
+        entries: list[dict] = []
+        variant_count = 0
+        for vf in findings:
+            importance = vf.get("importance", 3)
+            if isinstance(importance, str):
+                try:
+                    importance = int(importance)
+                except ValueError:
+                    importance = 3
+
+            # Determine render mode based on importance + section quality tier
+            if importance >= 5:
+                render_mode = "image"
+            elif importance >= 4 and tier == "high":
+                render_mode = "image"
+            elif importance >= 3 and tier in ("high", "medium"):
+                render_mode = "text"
+            else:
+                render_mode = "skip"
+
+            if render_mode == "skip":
+                continue
+
+            out_path = None
+            if render_mode == "image":
+                src = Path(vf.get("variant_path", ""))
+                if src.exists():
+                    out_name = f"S{idx}_V{variant_count}{src.suffix}"
+                    dst = annotated_dir / out_name
+                    shutil.copy2(src, dst)
+                    out_path = str(dst)
+                    variant_count += 1
+                else:
+                    render_mode = "text"  # fallback if image missing
+
+            entries.append({
+                "path": out_path,
+                "description": vf.get("description", ""),
+                "ui_elements": vf.get("ui_elements", []),
+                "importance": importance,
+                "render_mode": render_mode,
+            })
+
+        if entries:
+            result[key] = entries
+
+    return result
+
+
+def _append_variant_evidence(
+    lines: list[str],
+    variant_entries: list[dict],
+    output_dir: Path,
+) -> None:
+    """Append variant evidence markdown to *lines* — shared by single and grouped paths."""
+    image_variants = [v for v in variant_entries if v["render_mode"] == "image"]
+    text_variants = [v for v in variant_entries if v["render_mode"] == "text"]
+
+    if not image_variants and not text_variants:
+        return
+
+    lines.append("**Detail Evidence:**")
+    lines.append("")
+
+    for v in image_variants:
+        if v["path"]:
+            rel = _relative_path(v["path"], output_dir)
+            lines.append(f"![{v['description']}]({rel})")
+        if v["ui_elements"]:
+            lines.append("")
+            lines.append("| Parameter | Value |")
+            lines.append("|-----------|-------|")
+            for ue in v["ui_elements"]:
+                for param, val in ue.get("values", {}).items():
+                    lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
+            lines.append("")
+
+    if text_variants:
+        lines.append("**Observations:**")
+        lines.append("")
+        for v in text_variants:
+            obs = v["description"]
+            if v.get("ui_elements"):
+                params = ", ".join(
+                    f"{ue.get('name','')}: {list(ue.get('values',{}).values())[0]}"
+                    for ue in v["ui_elements"]
+                    if ue.get("values")
+                )
+                if params:
+                    obs += f" ({params})"
+            lines.append(f"- {obs}")
+        lines.append("")
 
 
 def _section_title(section: dict) -> str:
@@ -700,6 +828,41 @@ def _relative_path(frame_path: str, output_dir: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Cross-section deduplication — group repetitive consecutive sections
+# ---------------------------------------------------------------------------
+
+
+def _group_similar_sections(
+    sections: list[dict], threshold: float = 0.7,
+) -> list[list[dict]]:
+    """Group consecutive sections with technique overlap above threshold.
+
+    Returns a list of groups. Each group is a list of 1+ sections.
+    """
+    if not sections:
+        return []
+
+    groups: list[list[dict]] = [[sections[0]]]
+
+    for section in sections[1:]:
+        prev_techniques = set(_merge_techniques(groups[-1][-1]))
+        curr_techniques = set(_merge_techniques(section))
+        if prev_techniques and curr_techniques:
+            union = prev_techniques | curr_techniques
+            intersection = prev_techniques & curr_techniques
+            overlap = len(intersection) / len(union) if union else 0
+        else:
+            overlap = 0
+
+        if overlap >= threshold:
+            groups[-1].append(section)
+        else:
+            groups.append([section])
+
+    return groups
+
+
+# ---------------------------------------------------------------------------
 # knowledge.md — comprehensive reference document
 # ---------------------------------------------------------------------------
 
@@ -729,6 +892,16 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
 
     # Render annotated frames (best-effort).
     frame_map = _render_annotated_frames(sections, output_dir)
+
+    # Build quality map for variant tiering
+    node_graphs = context.get("node_graphs", {})
+    quality_map = {
+        s.get("section_index", 0): _compute_section_quality(s, node_graphs)
+        for s in sections
+    }
+
+    # Render variant evidence tiered by importance
+    variant_map = _render_variant_evidence(sections, output_dir, quality_map)
 
     lines: list[str] = []
 
@@ -917,66 +1090,143 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
         if detailed_sections:
             lines.append("## Detailed Sections")
             lines.append("")
-            for section in detailed_sections:
-                idx = section.get("section_index", 0)
-                sec_title = _strip_trailing_timestamp(_section_title(section))
-                ts_label = _timestamp_label(section)
-                heading = f"### {sec_title}"
-                if ts_label:
-                    heading += f" ({ts_label})"
-                lines.append(heading)
-                lines.append("")
-
-                # Section summary — truncated to 2 sentences for scannability
-                summary_text = _strip_step_prefix(_get_summary_text(section))
-                if summary_text:
-                    lines.append(_truncate_sentences(summary_text, max_sentences=2))
+            section_groups = _group_similar_sections(detailed_sections, threshold=0.7)
+            for group in section_groups:
+                if len(group) == 1:
+                    # Single-section group — render normally
+                    section = group[0]
+                    idx = section.get("section_index", 0)
+                    sec_title = _strip_trailing_timestamp(_section_title(section))
+                    ts_label = _timestamp_label(section)
+                    heading = f"### {sec_title}"
+                    if ts_label:
+                        heading += f" ({ts_label})"
+                    lines.append(heading)
                     lines.append("")
 
-                # Key points — compact bullet list
-                sec_summary = _unwrap_summary(section)
-                key_points = sec_summary.get("key_points", [])
-                if key_points:
-                    for kp in key_points:
-                        lines.append(f"- {kp}")
-                    lines.append("")
-
-                # Merged techniques (exact + fuzzy dedup)
-                techniques = _fuzzy_dedup_techniques(
-                    _merge_techniques(section, topic_index=topic_index)
-                )
-                if techniques:
-                    lines.append("**Techniques:**")
-                    lines.append("")
-                    for t in techniques:
-                        lines.append(f"- {t}")
-                    lines.append("")
-
-                # Frame references — relative paths, content-hash dedup
-                key = f"S{idx}"
-                frames = frame_map.get(key, [])
-                seen_hashes: set[str] = set()
-                frame_count = 0
-                for j, fpath in enumerate(frames):
-                    rel = _relative_path(fpath, output_dir)
-                    content_hash = _file_content_hash(fpath, output_dir)
-                    if content_hash in seen_hashes:
-                        continue  # skip byte-identical frames
-                    seen_hashes.add(content_hash)
-                    alt = f"{sec_title} - frame {frame_count}"
-                    lines.append(f"![{alt}]({rel})")
-                    frame_count += 1
-                if frames:
-                    lines.append("")
-
-                # Reference node graph diagram if available (full diagram in appendix)
-                ng_data = node_graphs.get(idx)
-                if ng_data:
-                    ng = _normalize_node_graph(ng_data)
-                    graph_title = ng["graph_title"]
-                    if ng["mermaid"]:
-                        lines.append(f"*See [Node Graph: {graph_title}](#node-graph-diagrams) below.*")
+                    # Section summary — truncated to 2 sentences for scannability
+                    summary_text = _strip_step_prefix(_get_summary_text(section))
+                    if summary_text:
+                        lines.append(_truncate_sentences(summary_text, max_sentences=2))
                         lines.append("")
+
+                    # Key points — compact bullet list
+                    sec_summary = _unwrap_summary(section)
+                    key_points = sec_summary.get("key_points", [])
+                    if key_points:
+                        for kp in key_points:
+                            lines.append(f"- {kp}")
+                        lines.append("")
+
+                    # Merged techniques (exact + fuzzy dedup)
+                    techniques = _fuzzy_dedup_techniques(
+                        _merge_techniques(section, topic_index=topic_index)
+                    )
+                    if techniques:
+                        lines.append("**Techniques:**")
+                        lines.append("")
+                        for t in techniques:
+                            lines.append(f"- {t}")
+                        lines.append("")
+
+                    # Frame references — relative paths, content-hash dedup
+                    key = f"S{idx}"
+                    frames = frame_map.get(key, [])
+                    seen_hashes: set[str] = set()
+                    frame_count = 0
+                    for j, fpath in enumerate(frames):
+                        rel = _relative_path(fpath, output_dir)
+                        content_hash = _file_content_hash(fpath, output_dir)
+                        if content_hash in seen_hashes:
+                            continue  # skip byte-identical frames
+                        seen_hashes.add(content_hash)
+                        alt = f"{sec_title} - frame {frame_count}"
+                        lines.append(f"![{alt}]({rel})")
+                        frame_count += 1
+                    if frames:
+                        lines.append("")
+
+                    # Variant evidence — tiered by importance
+                    _append_variant_evidence(
+                        lines, variant_map.get(f"S{idx}", []), output_dir,
+                    )
+
+                    # Reference node graph diagram if available (full diagram in appendix)
+                    ng_data = node_graphs.get(idx)
+                    if ng_data:
+                        ng = _normalize_node_graph(ng_data)
+                        graph_title = ng["graph_title"]
+                        if ng["mermaid"]:
+                            lines.append(f"*See [Node Graph: {graph_title}](#node-graph-diagrams) below.*")
+                            lines.append("")
+                else:
+                    # Grouped sections — render as progression
+                    first = group[0]
+                    last = group[-1]
+                    first_title = _strip_trailing_timestamp(_section_title(first))
+                    first_ts = _timestamp_label(first)
+                    last_ts = _timestamp_label(last)
+
+                    heading = f"### {first_title}"
+                    if first_ts and last_ts:
+                        ts_start = first_ts.split("\u2013")[0] if "\u2013" in first_ts else first_ts
+                        ts_end = last_ts.split("\u2013")[-1] if "\u2013" in last_ts else last_ts
+                        heading += f" ({ts_start}\u2013{ts_end})"
+                    lines.append(heading)
+                    lines.append("")
+
+                    # Summary from first section
+                    summary_text = _strip_step_prefix(_get_summary_text(first))
+                    if summary_text:
+                        lines.append(_truncate_sentences(summary_text, max_sentences=2))
+                        lines.append("")
+
+                    # Shared techniques across group
+                    all_techniques = [set(_merge_techniques(s)) for s in group]
+                    shared = set.intersection(*all_techniques) if all_techniques else set()
+
+                    # Progression table
+                    lines.append("| Section | Variation |")
+                    lines.append("|---------|-----------|")
+                    for s in group:
+                        s_title = _strip_trailing_timestamp(_section_title(s))
+                        s_techniques = set(_merge_techniques(s))
+                        unique = s_techniques - shared
+                        variation = ", ".join(sorted(unique)[:3]) if unique else "Base workflow"
+                        lines.append(f"| {s_title} | {variation} |")
+                    lines.append("")
+
+                    # Shared techniques list
+                    shared_list = _fuzzy_dedup_techniques(sorted(shared))
+                    if shared_list:
+                        lines.append("**Shared Techniques:**")
+                        lines.append("")
+                        for t in shared_list:
+                            lines.append(f"- {t}")
+                        lines.append("")
+
+                    # Frames from first and last sections only
+                    seen_hashes: set[str] = set()
+                    for s in [first, last]:
+                        s_idx = s.get("section_index", 0)
+                        skey = f"S{s_idx}"
+                        frames = frame_map.get(skey, [])
+                        for j, fpath in enumerate(frames):
+                            rel = _relative_path(fpath, output_dir)
+                            content_hash = _file_content_hash(fpath, output_dir)
+                            if content_hash in seen_hashes:
+                                continue
+                            seen_hashes.add(content_hash)
+                            alt = f"{_strip_trailing_timestamp(_section_title(s))} - frame {j}"
+                            lines.append(f"![{alt}]({rel})")
+                    lines.append("")
+
+                    # Variant evidence for all sections in the group
+                    for s in group:
+                        s_idx = s.get("section_index", 0)
+                        _append_variant_evidence(
+                            lines, variant_map.get(f"S{s_idx}", []), output_dir,
+                        )
 
         if brief_sections:
             lines.append("## Brief Sections")

@@ -1713,3 +1713,238 @@ class TestSkillSectionRefs:
         }
         slug = _heading_slug(section)
         assert slug == "noise-setup-030100"
+
+
+class TestVariantEvidenceRendering:
+    """Verify variant findings are rendered by importance tier."""
+
+    def _make_section(self, idx, variant_findings):
+        return {
+            "section_index": idx,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": ["Smooth Mesh"]},
+            "summary": {"summary": {"text": "Test summary.", "key_points": []}},
+            "annotations": {"section_title": f"Test Section {idx}", "key_techniques": ["Smooth Mesh"]},
+            "variant_findings": variant_findings,
+        }
+
+    def test_high_importance_variants_rendered_as_images(self, tmp_path):
+        """Importance 5 variants should produce image markdown in knowledge.md."""
+        import cv2
+        import numpy as np
+
+        # Create a fake variant image
+        variant_dir = tmp_path / "variants"
+        variant_dir.mkdir()
+        img = np.zeros((100, 100, 3), dtype=np.uint8)
+        variant_path = str(variant_dir / "crop.png")
+        cv2.imwrite(variant_path, img)
+
+        sections = [self._make_section(0, [
+            {
+                "importance": 5,
+                "variant_path": variant_path,
+                "variant_type": "crop",
+                "description": "Channel Box showing Taper=0.03",
+                "key_observations": ["Extrude Along Curve"],
+                "ui_elements": [{"element_type": "parameter", "name": "Taper", "values": {"taper": "0.03"}}],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Detail Evidence" in content or "detail evidence" in content.lower()
+        assert "Taper" in content
+        assert "0.03" in content
+
+    def test_low_importance_variants_skipped(self, tmp_path):
+        """Importance 1-2 variants should not appear in knowledge.md."""
+        sections = [self._make_section(0, [
+            {
+                "importance": 1,
+                "variant_path": "/tmp/nonexistent.png",
+                "variant_type": "grid_tile",
+                "description": "Generic viewport angle",
+                "key_observations": [],
+                "ui_elements": [],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Generic viewport angle" not in content
+
+    def test_medium_importance_text_only(self, tmp_path):
+        """Importance 3 variants should appear as text but not images."""
+        sections = [self._make_section(0, [
+            {
+                "importance": 3,
+                "variant_path": "/tmp/nonexistent.png",
+                "variant_type": "crop",
+                "description": "Wireframe topology detail",
+                "key_observations": ["Clean quad flow"],
+                "ui_elements": [],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Wireframe topology detail" in content
+        # Should NOT have an image link for this variant
+        assert "S0_V" not in content
+
+
+class TestCrossSectionDedup:
+    """Verify consecutive sections with >70% technique overlap are grouped."""
+
+    def _make_section(self, idx, title, techniques):
+        return {
+            "section_index": idx,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": techniques},
+            "summary": {"summary": {"text": f"Section {idx} summary.", "key_points": []}},
+            "annotations": {"section_title": title, "key_techniques": techniques},
+        }
+
+    def test_similar_sections_grouped(self, tmp_path):
+        """Three consecutive sections with 80% overlap should be grouped."""
+        from visulize.export.documents import compile_knowledge_doc
+
+        sections = [
+            self._make_section(0, "Branch Extrusion Setup", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Delete History"]),
+            self._make_section(1, "Second Branch Extrusion", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Slide Edge Loop"]),
+            self._make_section(2, "Third Branch Extrusion", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Insert Edge Loop"]),
+        ]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        # Should have a progression table or grouped heading, not 3 separate detailed sections
+        assert "Variation" in content or "variation" in content
+
+    def test_dissimilar_sections_not_grouped(self, tmp_path):
+        """Sections with <70% overlap should remain separate."""
+        from visulize.export.documents import compile_knowledge_doc
+
+        sections = [
+            self._make_section(0, "Stone Modeling", ["Smooth Mesh", "Soft Modification", "Edge Spin"]),
+            self._make_section(1, "UV Unwrapping", ["Planar Mapping", "Cylindrical Mapping", "UV Unfold"]),
+        ]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Stone Modeling" in content
+        assert "UV Unwrapping" in content
+        # Both should be separate headings
+        assert content.count("### ") >= 2
+
+
+class TestAnnotationCoverageWarning:
+    """Verify oversized annotations log warnings."""
+
+    def test_large_annotation_logs_warning(self, tmp_path, caplog):
+        """Annotations covering >50% of frame should log a warning."""
+        import logging
+        from visulize.export.documents import _render_annotated_frames
+        import cv2
+        import numpy as np
+
+        # Create a test image
+        img = np.zeros((100, 200, 3), dtype=np.uint8)
+        frame_path = str(tmp_path / "frame.png")
+        cv2.imwrite(frame_path, img)
+
+        sections = [{
+            "section_index": 0,
+            "keyframe_paths": [frame_path],
+            "analysis": {
+                "annotations": [
+                    {"frame_index": 0, "type": "box", "x": 0.0, "y": 0.0, "w": 0.9, "h": 0.9, "label": "huge box"},
+                ],
+            },
+        }]
+        with caplog.at_level(logging.WARNING):
+            _render_annotated_frames(sections, tmp_path)
+
+        assert any("coverage" in r.message.lower() or "oversized" in r.message.lower() for r in caplog.records), \
+            "Should warn about annotation covering >50% of frame"
+
+
+class TestVariantImportanceEndToEnd:
+    """Full pipeline context → knowledge.md with variant evidence."""
+
+    def test_full_context_renders_tiered_variants(self, tmp_path):
+        from visulize.export.documents import compile_knowledge_doc
+        import cv2
+        import numpy as np
+
+        # Create fake variant images
+        variant_dir = tmp_path / "variants"
+        variant_dir.mkdir()
+        for name in ["high.png", "medium.png"]:
+            img = np.zeros((100, 100, 3), dtype=np.uint8)
+            cv2.imwrite(str(variant_dir / name), img)
+
+        sections = [{
+            "section_index": 0,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": ["Smooth Mesh", "Soft Mod", "Edge Spin"]},
+            "summary": {"summary": {"text": "Stone modeling from cube.", "key_points": ["Soft Mod shapes stone"]}},
+            "annotations": {"section_title": "Stone Blocking (0:08-4:10)", "key_techniques": ["Smooth Mesh"]},
+            "variant_findings": [
+                {"importance": 5, "variant_path": str(variant_dir / "high.png"), "variant_type": "crop",
+                 "description": "Channel Box parameters", "key_observations": ["polySmoothFace"],
+                 "ui_elements": [{"element_type": "parameter", "name": "Divisions", "values": {"divisions": "2"}}]},
+                {"importance": 3, "variant_path": str(variant_dir / "medium.png"), "variant_type": "grid_tile",
+                 "description": "Wireframe topology", "key_observations": ["Quad flow"],
+                 "ui_elements": []},
+                {"importance": 1, "variant_path": "/nonexistent.png", "variant_type": "grid_tile",
+                 "description": "Generic angle", "key_observations": [],
+                 "ui_elements": []},
+            ],
+        }]
+
+        context = {
+            "video_meta": {"title": "Test Tutorial", "url": "https://example.com"},
+            "summary": {"compiled_summary": "Stone modeling tutorial."},
+            "abstract": {"core_principles": [], "design_patterns": [], "optimization_strategies": []},
+            "sections": sections,
+        }
+
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+
+        # High importance (5) → image + parameter table
+        assert "Channel Box parameters" in content
+        assert "Divisions" in content
+        assert "S0_V" in content  # variant image reference
+
+        # Medium importance (3) → text only
+        assert "Wireframe topology" in content
+
+        # Low importance (1) → skipped
+        assert "Generic angle" not in content
