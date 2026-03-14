@@ -1622,6 +1622,37 @@ class TestTrimSection:
         assert trimmed["summary"]["text"] == "x"
 
 
+class TestTrimSectionPreservesAnnotations:
+    """Verify COMPILE_DOCUMENTS trim preserves data needed for rendering."""
+
+    def test_trim_compile_documents_preserves_annotations(self):
+        from visulize.work.scheduler import _trim_section
+        from visulize.work.models import TaskType
+
+        section = {
+            "section_index": 0,
+            "keyframe_paths": ["/tmp/f.png"],
+            "analysis": {
+                "annotations": [{"type": "box", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4, "label": "test"}],
+                "frame_descriptions": ["desc"],
+                "selected_frames": [0],
+                "techniques_observed": ["Smooth Mesh"],
+            },
+            "variant_findings": [
+                {"importance": 5, "variant_path": "/tmp/v.png", "description": "test"},
+            ],
+        }
+        trimmed = _trim_section(section, TaskType.COMPILE_DOCUMENTS)
+        # annotations must survive for rendering
+        assert "annotations" in trimmed["analysis"]
+        assert len(trimmed["analysis"]["annotations"]) == 1
+        # variant_findings must survive for tiered rendering
+        assert "variant_findings" in trimmed
+        # frame_descriptions and selected_frames should still be trimmed (they're heavy)
+        assert "frame_descriptions" not in trimmed["analysis"]
+        assert "selected_frames" not in trimmed["analysis"]
+
+
 class TestBuildSectionsData:
     """Tests for Scheduler._build_sections_data."""
 

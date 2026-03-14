@@ -84,7 +84,6 @@ _TRIM_RULES: dict[str, set[str]] = {
     },
     TaskType.COMPILE_DOCUMENTS: {
         "analysis.frame_descriptions", "analysis.selected_frames",
-        "analysis.annotations",
     },
     TaskType.DISTILL_CHUNK: {
         "analysis.frame_descriptions", "analysis.selected_frames",
