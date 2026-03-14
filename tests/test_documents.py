@@ -1807,3 +1807,34 @@ class TestVariantEvidenceRendering:
         assert "Wireframe topology detail" in content
         # Should NOT have an image link for this variant
         assert "S0_V" not in content
+
+
+class TestAnnotationCoverageWarning:
+    """Verify oversized annotations log warnings."""
+
+    def test_large_annotation_logs_warning(self, tmp_path, caplog):
+        """Annotations covering >50% of frame should log a warning."""
+        import logging
+        from visulize.export.documents import _render_annotated_frames
+        import cv2
+        import numpy as np
+
+        # Create a test image
+        img = np.zeros((100, 200, 3), dtype=np.uint8)
+        frame_path = str(tmp_path / "frame.png")
+        cv2.imwrite(frame_path, img)
+
+        sections = [{
+            "section_index": 0,
+            "keyframe_paths": [frame_path],
+            "analysis": {
+                "annotations": [
+                    {"frame_index": 0, "type": "box", "x": 0.0, "y": 0.0, "w": 0.9, "h": 0.9, "label": "huge box"},
+                ],
+            },
+        }]
+        with caplog.at_level(logging.WARNING):
+            _render_annotated_frames(sections, tmp_path)
+
+        assert any("coverage" in r.message.lower() or "oversized" in r.message.lower() for r in caplog.records), \
+            "Should warn about annotation covering >50% of frame"

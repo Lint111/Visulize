@@ -264,6 +264,18 @@ def _render_annotated_frames(
             ):
                 frame_anns = all_annotations
 
+            # Warn about oversized annotations
+            for a in frame_anns:
+                a_w = a.get("w", 0)
+                a_h = a.get("h", 0)
+                if isinstance(a_w, (int, float)) and isinstance(a_h, (int, float)):
+                    coverage = a_w * a_h
+                    if coverage > 0.5:
+                        logger.warning(
+                            "Oversized annotation on S%d:F%d — %.0f%% coverage (label: %s)",
+                            idx, j, coverage * 100, a.get("label", "?"),
+                        )
+
             if not source.exists() or not frame_anns:
                 frame_outputs.append(resolved)
                 continue
