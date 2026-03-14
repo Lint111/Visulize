@@ -1892,3 +1892,59 @@ class TestAnnotationCoverageWarning:
 
         assert any("coverage" in r.message.lower() or "oversized" in r.message.lower() for r in caplog.records), \
             "Should warn about annotation covering >50% of frame"
+
+
+class TestVariantImportanceEndToEnd:
+    """Full pipeline context → knowledge.md with variant evidence."""
+
+    def test_full_context_renders_tiered_variants(self, tmp_path):
+        from visulize.export.documents import compile_knowledge_doc
+        import cv2
+        import numpy as np
+
+        # Create fake variant images
+        variant_dir = tmp_path / "variants"
+        variant_dir.mkdir()
+        for name in ["high.png", "medium.png"]:
+            img = np.zeros((100, 100, 3), dtype=np.uint8)
+            cv2.imwrite(str(variant_dir / name), img)
+
+        sections = [{
+            "section_index": 0,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": ["Smooth Mesh", "Soft Mod", "Edge Spin"]},
+            "summary": {"summary": {"text": "Stone modeling from cube.", "key_points": ["Soft Mod shapes stone"]}},
+            "annotations": {"section_title": "Stone Blocking (0:08-4:10)", "key_techniques": ["Smooth Mesh"]},
+            "variant_findings": [
+                {"importance": 5, "variant_path": str(variant_dir / "high.png"), "variant_type": "crop",
+                 "description": "Channel Box parameters", "key_observations": ["polySmoothFace"],
+                 "ui_elements": [{"element_type": "parameter", "name": "Divisions", "values": {"divisions": "2"}}]},
+                {"importance": 3, "variant_path": str(variant_dir / "medium.png"), "variant_type": "grid_tile",
+                 "description": "Wireframe topology", "key_observations": ["Quad flow"],
+                 "ui_elements": []},
+                {"importance": 1, "variant_path": "/nonexistent.png", "variant_type": "grid_tile",
+                 "description": "Generic angle", "key_observations": [],
+                 "ui_elements": []},
+            ],
+        }]
+
+        context = {
+            "video_meta": {"title": "Test Tutorial", "url": "https://example.com"},
+            "summary": {"compiled_summary": "Stone modeling tutorial."},
+            "abstract": {"core_principles": [], "design_patterns": [], "optimization_strategies": []},
+            "sections": sections,
+        }
+
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+
+        # High importance (5) → image + parameter table
+        assert "Channel Box parameters" in content
+        assert "Divisions" in content
+        assert "S0_V" in content  # variant image reference
+
+        # Medium importance (3) → text only
+        assert "Wireframe topology" in content
+
+        # Low importance (1) → skipped
+        assert "Generic angle" not in content
