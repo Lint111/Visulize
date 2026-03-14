@@ -56,3 +56,20 @@ def test_validate_result_passes_valid():
 
     errors = validate_result(TaskType.COMPILE_SUMMARY, {"compiled_summary": "Test summary"})
     assert len(errors) == 0
+
+
+def test_analyze_variant_schema_has_importance():
+    from visulize.work.schemas import RESULT_SCHEMAS
+    from visulize.work.models import TaskType
+    schema = RESULT_SCHEMAS[TaskType.ANALYZE_VARIANT]
+    assert "importance" in schema, "analyze_variant schema must include importance field"
+    assert "importance_rationale" in schema, "analyze_variant schema must include importance_rationale"
+
+
+def test_analyze_variant_prompt_mentions_importance_scoring():
+    from visulize.work.schemas import RESULT_SCHEMAS
+    from visulize.work.models import TaskType
+    schema = RESULT_SCHEMAS[TaskType.ANALYZE_VARIANT]
+    prompt = schema["_prompt"]
+    assert "importance" in prompt.lower(), "prompt must instruct agent on importance scoring"
+    assert "1" in prompt and "5" in prompt, "prompt must define 1-5 scale"
