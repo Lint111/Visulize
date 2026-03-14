@@ -73,3 +73,26 @@ def test_analyze_variant_prompt_mentions_importance_scoring():
     prompt = schema["_prompt"]
     assert "importance" in prompt.lower(), "prompt must instruct agent on importance scoring"
     assert "1" in prompt and "5" in prompt, "prompt must define 1-5 scale"
+
+
+def test_annotate_section_prompt_enforces_box_size():
+    from visulize.work.schemas import RESULT_SCHEMAS
+    from visulize.work.models import TaskType
+    prompt = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]["_prompt"]
+    assert "40%" in prompt or "0.4" in prompt, "prompt must limit annotation box size"
+
+
+def test_annotate_section_prompt_requires_color_coding():
+    from visulize.work.schemas import RESULT_SCHEMAS
+    from visulize.work.models import TaskType
+    prompt = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]["_prompt"]
+    assert "cyan" in prompt.lower(), "prompt must specify color coding for tools"
+    assert "yellow" in prompt.lower(), "prompt must specify color coding for parameters"
+
+
+def test_generate_variants_prompt_requires_callouts_for_important():
+    from visulize.work.schemas import RESULT_SCHEMAS
+    from visulize.work.models import TaskType
+    prompt = RESULT_SCHEMAS[TaskType.GENERATE_VARIANTS]["_prompt"]
+    assert "callout" in prompt.lower() or "numbered" in prompt.lower(), \
+        "prompt must require callout variants for important frames"

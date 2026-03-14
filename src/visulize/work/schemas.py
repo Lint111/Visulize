@@ -234,7 +234,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "be listed as techniques. "
             "NON-TECHNICAL SECTIONS: If this section contains NO actionable technique "
             "(only announcements, schedule, community content, patron updates), prefix "
-            "the section_title with '[META] '."
+            "the section_title with '[META] '. "
+            "ANNOTATION PRECISION: Each bounding box must target a SPECIFIC UI element "
+            "(tool panel, parameter field, mesh region, menu item) — never 'the viewport'. "
+            "Maximum box area: 40% of frame (w * h <= 0.4 in normalized coords). "
+            "If the relevant region is larger, use MULTIPLE smaller boxes. "
+            "COLOR CODING: cyan = tool/action being used, yellow = parameter/value being set, "
+            "green = result/output of the operation. "
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
@@ -618,7 +624,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "4. For frames showing important values: use annotate_frame to add numbered "
             "   callouts highlighting key parameters, settings, or UI elements. "
             "5. Create at least 1 variant per keyframe, up to 4 variants per keyframe. "
-            "Return the list of all generated variant paths with descriptions of what each shows."
+            "Return the list of all generated variant paths with descriptions of what each shows. "
+            "PRIORITY RULES: "
+            "6. For frames showing important parameter values or settings: MUST generate a "
+            "   crop_frame isolating the parameter panel (Channel Box, Properties, Node Editor). "
+            "7. For frames with dense UI or important techniques: MUST generate an annotate_frame "
+            "   variant with numbered callouts pointing to specific elements. "
+            "8. For node graph frames: MUST generate a crop_frame isolating the graph panel. "
         ),
         "variants": [
             {
