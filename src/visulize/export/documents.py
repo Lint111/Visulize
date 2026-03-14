@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 from pathlib import Path
 
 logger = logging.getLogger("visulize.export.documents")
@@ -314,8 +315,6 @@ def _render_variant_evidence(
     ``path`` (str or None), ``description`` (str), ``ui_elements`` (list),
     ``importance`` (int), ``render_mode`` ("image" | "text" | "skip").
     """
-    import shutil
-
     annotated_dir = output_dir / "annotated"
     annotated_dir.mkdir(parents=True, exist_ok=True)
 
@@ -375,6 +374,51 @@ def _render_variant_evidence(
             result[key] = entries
 
     return result
+
+
+def _append_variant_evidence(
+    lines: list[str],
+    variant_entries: list[dict],
+    output_dir: Path,
+) -> None:
+    """Append variant evidence markdown to *lines* — shared by single and grouped paths."""
+    image_variants = [v for v in variant_entries if v["render_mode"] == "image"]
+    text_variants = [v for v in variant_entries if v["render_mode"] == "text"]
+
+    if not image_variants and not text_variants:
+        return
+
+    lines.append("**Detail Evidence:**")
+    lines.append("")
+
+    for v in image_variants:
+        if v["path"]:
+            rel = _relative_path(v["path"], output_dir)
+            lines.append(f"![{v['description']}]({rel})")
+        if v["ui_elements"]:
+            lines.append("")
+            lines.append("| Parameter | Value |")
+            lines.append("|-----------|-------|")
+            for ue in v["ui_elements"]:
+                for param, val in ue.get("values", {}).items():
+                    lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
+            lines.append("")
+
+    if text_variants:
+        lines.append("**Observations:**")
+        lines.append("")
+        for v in text_variants:
+            obs = v["description"]
+            if v.get("ui_elements"):
+                params = ", ".join(
+                    f"{ue.get('name','')}: {list(ue.get('values',{}).values())[0]}"
+                    for ue in v["ui_elements"]
+                    if ue.get("values")
+                )
+                if params:
+                    obs += f" ({params})"
+            lines.append(f"- {obs}")
+        lines.append("")
 
 
 def _section_title(section: dict) -> str:
@@ -1103,44 +1147,9 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                         lines.append("")
 
                     # Variant evidence — tiered by importance
-                    variant_key = f"S{idx}"
-                    variant_entries = variant_map.get(variant_key, [])
-                    image_variants = [v for v in variant_entries if v["render_mode"] == "image"]
-                    text_variants = [v for v in variant_entries if v["render_mode"] == "text"]
-
-                    if image_variants or text_variants:
-                        lines.append("**Detail Evidence:**")
-                        lines.append("")
-
-                    for v in image_variants:
-                        if v["path"]:
-                            rel = _relative_path(v["path"], output_dir)
-                            lines.append(f"![{v['description']}]({rel})")
-                        # Render parameter table for ui_elements
-                        if v["ui_elements"]:
-                            lines.append("")
-                            lines.append("| Parameter | Value |")
-                            lines.append("|-----------|-------|")
-                            for ue in v["ui_elements"]:
-                                for param, val in ue.get("values", {}).items():
-                                    lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
-                            lines.append("")
-
-                    if text_variants:
-                        lines.append("**Observations:**")
-                        lines.append("")
-                        for v in text_variants:
-                            obs = v["description"]
-                            if v.get("ui_elements"):
-                                params = ", ".join(
-                                    f"{ue.get('name','')}: {list(ue.get('values',{}).values())[0]}"
-                                    for ue in v["ui_elements"]
-                                    if ue.get("values")
-                                )
-                                if params:
-                                    obs += f" ({params})"
-                            lines.append(f"- {obs}")
-                        lines.append("")
+                    _append_variant_evidence(
+                        lines, variant_map.get(f"S{idx}", []), output_dir,
+                    )
 
                     # Reference node graph diagram if available (full diagram in appendix)
                     ng_data = node_graphs.get(idx)
@@ -1177,14 +1186,14 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     shared = set.intersection(*all_techniques) if all_techniques else set()
 
                     # Progression table
-                    lines.append("| Section | Variation | Key Parameter Change |")
-                    lines.append("|---------|-----------|---------------------|")
+                    lines.append("| Section | Variation |")
+                    lines.append("|---------|-----------|")
                     for s in group:
                         s_title = _strip_trailing_timestamp(_section_title(s))
                         s_techniques = set(_merge_techniques(s))
                         unique = s_techniques - shared
                         variation = ", ".join(sorted(unique)[:3]) if unique else "Base workflow"
-                        lines.append(f"| {s_title} | {variation} |  |")
+                        lines.append(f"| {s_title} | {variation} |")
                     lines.append("")
 
                     # Shared techniques list
@@ -1197,11 +1206,11 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                         lines.append("")
 
                     # Frames from first and last sections only
+                    seen_hashes: set[str] = set()
                     for s in [first, last]:
                         s_idx = s.get("section_index", 0)
                         skey = f"S{s_idx}"
                         frames = frame_map.get(skey, [])
-                        seen_hashes: set[str] = set()
                         for j, fpath in enumerate(frames):
                             rel = _relative_path(fpath, output_dir)
                             content_hash = _file_content_hash(fpath, output_dir)
@@ -1215,43 +1224,9 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     # Variant evidence for all sections in the group
                     for s in group:
                         s_idx = s.get("section_index", 0)
-                        variant_key = f"S{s_idx}"
-                        variant_entries = variant_map.get(variant_key, [])
-                        image_variants = [v for v in variant_entries if v["render_mode"] == "image"]
-                        text_variants = [v for v in variant_entries if v["render_mode"] == "text"]
-
-                        if image_variants or text_variants:
-                            lines.append("**Detail Evidence:**")
-                            lines.append("")
-
-                        for v in image_variants:
-                            if v["path"]:
-                                rel = _relative_path(v["path"], output_dir)
-                                lines.append(f"![{v['description']}]({rel})")
-                            if v["ui_elements"]:
-                                lines.append("")
-                                lines.append("| Parameter | Value |")
-                                lines.append("|-----------|-------|")
-                                for ue in v["ui_elements"]:
-                                    for param, val in ue.get("values", {}).items():
-                                        lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
-                                lines.append("")
-
-                        if text_variants:
-                            lines.append("**Observations:**")
-                            lines.append("")
-                            for v in text_variants:
-                                obs = v["description"]
-                                if v.get("ui_elements"):
-                                    params = ", ".join(
-                                        f"{ue.get('name','')}: {list(ue.get('values',{}).values())[0]}"
-                                        for ue in v["ui_elements"]
-                                        if ue.get("values")
-                                    )
-                                    if params:
-                                        obs += f" ({params})"
-                            lines.append(f"- {obs}")
-                            lines.append("")
+                        _append_variant_evidence(
+                            lines, variant_map.get(f"S{s_idx}", []), output_dir,
+                        )
 
         if brief_sections:
             lines.append("## Brief Sections")

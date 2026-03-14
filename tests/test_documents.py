@@ -1839,7 +1839,7 @@ class TestCrossSectionDedup:
         out = compile_knowledge_doc(context, tmp_path / "output")
         content = out.read_text()
         # Should have a progression table or grouped heading, not 3 separate detailed sections
-        assert "Variation" in content or "variation" in content or "Parameter Change" in content
+        assert "Variation" in content or "variation" in content
 
     def test_dissimilar_sections_not_grouped(self, tmp_path):
         """Sections with <70% overlap should remain separate."""
