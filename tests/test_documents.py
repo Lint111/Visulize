@@ -1809,6 +1809,60 @@ class TestVariantEvidenceRendering:
         assert "S0_V" not in content
 
 
+class TestCrossSectionDedup:
+    """Verify consecutive sections with >70% technique overlap are grouped."""
+
+    def _make_section(self, idx, title, techniques):
+        return {
+            "section_index": idx,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": techniques},
+            "summary": {"summary": {"text": f"Section {idx} summary.", "key_points": []}},
+            "annotations": {"section_title": title, "key_techniques": techniques},
+        }
+
+    def test_similar_sections_grouped(self, tmp_path):
+        """Three consecutive sections with 80% overlap should be grouped."""
+        from visulize.export.documents import compile_knowledge_doc
+
+        sections = [
+            self._make_section(0, "Branch Extrusion Setup", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Delete History"]),
+            self._make_section(1, "Second Branch Extrusion", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Slide Edge Loop"]),
+            self._make_section(2, "Third Branch Extrusion", ["EP Curve", "Circularize", "Extrude Along Curve", "Taper", "Smooth Preview", "Insert Edge Loop"]),
+        ]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        # Should have a progression table or grouped heading, not 3 separate detailed sections
+        assert "Variation" in content or "variation" in content or "Parameter Change" in content
+
+    def test_dissimilar_sections_not_grouped(self, tmp_path):
+        """Sections with <70% overlap should remain separate."""
+        from visulize.export.documents import compile_knowledge_doc
+
+        sections = [
+            self._make_section(0, "Stone Modeling", ["Smooth Mesh", "Soft Modification", "Edge Spin"]),
+            self._make_section(1, "UV Unwrapping", ["Planar Mapping", "Cylindrical Mapping", "UV Unfold"]),
+        ]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Stone Modeling" in content
+        assert "UV Unwrapping" in content
+        # Both should be separate headings
+        assert content.count("### ") >= 2
+
+
 class TestAnnotationCoverageWarning:
     """Verify oversized annotations log warnings."""
 
