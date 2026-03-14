@@ -1909,3 +1909,57 @@ class TestPyramidDistillation:
         assert "distilled_chunks" in cs.context
         assert len(cs.context["distilled_chunks"]) == 2
         assert cs.context["distilled_chunks"][0]["topics"] == ["T1"]
+
+
+class TestEnrichSectionsVariantFields:
+    """Verify variant enrichment preserves importance, variant_path, and ui_elements."""
+
+    def test_enrich_preserves_importance(self):
+        from visulize.work.models import Task, TaskType, TaskStatus
+        from visulize.work.scheduler import Scheduler
+
+        scheduler = Scheduler.__new__(Scheduler)
+        sections = [{"section_index": 0}]
+        tasks = [
+            Task(
+                id="v1", job_id="j1", type=TaskType.ANALYZE_VARIANT,
+                status=TaskStatus.COMPLETED, section_index=0,
+                depends_on=[],
+                context={"variant_path": "/tmp/crop.png", "variant_type": "crop"},
+                result={
+                    "findings": {
+                        "detail_notes": "Shows taper value",
+                        "techniques_observed": ["Extrude Along Curve"],
+                        "ui_elements": [{"element_type": "parameter", "name": "Taper", "values": {"taper": "0.03"}}],
+                    },
+                    "importance": 4,
+                    "importance_rationale": "Reveals exact taper parameter",
+                },
+            ),
+        ]
+        enriched = scheduler._enrich_sections(sections, tasks)
+        vf = enriched[0]["variant_findings"][0]
+        assert vf["importance"] == 4
+        assert vf["variant_path"] == "/tmp/crop.png"
+        assert len(vf["ui_elements"]) == 1
+        assert vf["ui_elements"][0]["name"] == "Taper"
+
+    def test_enrich_defaults_importance_to_3(self):
+        from visulize.work.models import Task, TaskType, TaskStatus
+        from visulize.work.scheduler import Scheduler
+
+        scheduler = Scheduler.__new__(Scheduler)
+        sections = [{"section_index": 0}]
+        tasks = [
+            Task(
+                id="v1", job_id="j1", type=TaskType.ANALYZE_VARIANT,
+                status=TaskStatus.COMPLETED, section_index=0,
+                depends_on=[],
+                context={"variant_type": "grid_tile"},
+                result={"findings": {"detail_notes": "viewport", "techniques_observed": []}},
+            ),
+        ]
+        enriched = scheduler._enrich_sections(sections, tasks)
+        vf = enriched[0]["variant_findings"][0]
+        assert vf["importance"] == 3  # default when not provided
+        assert vf["variant_path"] == ""  # default when not provided
