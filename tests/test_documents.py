@@ -1713,3 +1713,97 @@ class TestSkillSectionRefs:
         }
         slug = _heading_slug(section)
         assert slug == "noise-setup-030100"
+
+
+class TestVariantEvidenceRendering:
+    """Verify variant findings are rendered by importance tier."""
+
+    def _make_section(self, idx, variant_findings):
+        return {
+            "section_index": idx,
+            "keyframe_paths": [],
+            "analysis": {"annotations": [], "techniques_observed": ["Smooth Mesh"]},
+            "summary": {"summary": {"text": "Test summary.", "key_points": []}},
+            "annotations": {"section_title": f"Test Section {idx}", "key_techniques": ["Smooth Mesh"]},
+            "variant_findings": variant_findings,
+        }
+
+    def test_high_importance_variants_rendered_as_images(self, tmp_path):
+        """Importance 5 variants should produce image markdown in knowledge.md."""
+        import cv2
+        import numpy as np
+
+        # Create a fake variant image
+        variant_dir = tmp_path / "variants"
+        variant_dir.mkdir()
+        img = np.zeros((100, 100, 3), dtype=np.uint8)
+        variant_path = str(variant_dir / "crop.png")
+        cv2.imwrite(variant_path, img)
+
+        sections = [self._make_section(0, [
+            {
+                "importance": 5,
+                "variant_path": variant_path,
+                "variant_type": "crop",
+                "description": "Channel Box showing Taper=0.03",
+                "key_observations": ["Extrude Along Curve"],
+                "ui_elements": [{"element_type": "parameter", "name": "Taper", "values": {"taper": "0.03"}}],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Detail Evidence" in content or "detail evidence" in content.lower()
+        assert "Taper" in content
+        assert "0.03" in content
+
+    def test_low_importance_variants_skipped(self, tmp_path):
+        """Importance 1-2 variants should not appear in knowledge.md."""
+        sections = [self._make_section(0, [
+            {
+                "importance": 1,
+                "variant_path": "/tmp/nonexistent.png",
+                "variant_type": "grid_tile",
+                "description": "Generic viewport angle",
+                "key_observations": [],
+                "ui_elements": [],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Generic viewport angle" not in content
+
+    def test_medium_importance_text_only(self, tmp_path):
+        """Importance 3 variants should appear as text but not images."""
+        sections = [self._make_section(0, [
+            {
+                "importance": 3,
+                "variant_path": "/tmp/nonexistent.png",
+                "variant_type": "crop",
+                "description": "Wireframe topology detail",
+                "key_observations": ["Clean quad flow"],
+                "ui_elements": [],
+            },
+        ])]
+        context = {
+            "video_meta": {"title": "Test"},
+            "summary": {"compiled_summary": "Test."},
+            "abstract": {},
+            "sections": sections,
+        }
+        out = compile_knowledge_doc(context, tmp_path / "output")
+        content = out.read_text()
+        assert "Wireframe topology detail" in content
+        # Should NOT have an image link for this variant
+        assert "S0_V" not in content

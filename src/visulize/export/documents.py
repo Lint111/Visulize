@@ -293,6 +293,78 @@ def _render_annotated_frames(
     return result
 
 
+def _render_variant_evidence(
+    sections: list[dict], output_dir: Path, quality_map: dict[int, dict],
+) -> dict[str, list[dict]]:
+    """Render variant findings tiered by importance.
+
+    Returns a mapping of ``"S{idx}"`` to a list of dicts with keys:
+    ``path`` (str or None), ``description`` (str), ``ui_elements`` (list),
+    ``importance`` (int), ``render_mode`` ("image" | "text" | "skip").
+    """
+    import shutil
+
+    annotated_dir = output_dir / "annotated"
+    annotated_dir.mkdir(parents=True, exist_ok=True)
+
+    result: dict[str, list[dict]] = {}
+
+    for section in sections:
+        idx = section.get("section_index", 0)
+        key = f"S{idx}"
+        findings = section.get("variant_findings", [])
+        quality = quality_map.get(idx, {})
+        tier = quality.get("quality_tier", "medium")
+
+        entries: list[dict] = []
+        variant_count = 0
+        for vf in findings:
+            importance = vf.get("importance", 3)
+            if isinstance(importance, str):
+                try:
+                    importance = int(importance)
+                except ValueError:
+                    importance = 3
+
+            # Determine render mode based on importance + section quality tier
+            if importance >= 5:
+                render_mode = "image"
+            elif importance >= 4 and tier == "high":
+                render_mode = "image"
+            elif importance >= 3 and tier in ("high", "medium"):
+                render_mode = "text"
+            else:
+                render_mode = "skip"
+
+            if render_mode == "skip":
+                continue
+
+            out_path = None
+            if render_mode == "image":
+                src = Path(vf.get("variant_path", ""))
+                if src.exists():
+                    out_name = f"S{idx}_V{variant_count}{src.suffix}"
+                    dst = annotated_dir / out_name
+                    shutil.copy2(src, dst)
+                    out_path = str(dst)
+                    variant_count += 1
+                else:
+                    render_mode = "text"  # fallback if image missing
+
+            entries.append({
+                "path": out_path,
+                "description": vf.get("description", ""),
+                "ui_elements": vf.get("ui_elements", []),
+                "importance": importance,
+                "render_mode": render_mode,
+            })
+
+        if entries:
+            result[key] = entries
+
+    return result
+
+
 def _section_title(section: dict) -> str:
     """Extract the best available title for a section."""
     ann = section.get("annotations", {})
@@ -730,6 +802,16 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     # Render annotated frames (best-effort).
     frame_map = _render_annotated_frames(sections, output_dir)
 
+    # Build quality map for variant tiering
+    node_graphs = context.get("node_graphs", {})
+    quality_map = {
+        s.get("section_index", 0): _compute_section_quality(s, node_graphs)
+        for s in sections
+    }
+
+    # Render variant evidence tiered by importance
+    variant_map = _render_variant_evidence(sections, output_dir, quality_map)
+
     lines: list[str] = []
 
     # -- Preamble -----------------------------------------------------------
@@ -967,6 +1049,46 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(f"![{alt}]({rel})")
                     frame_count += 1
                 if frames:
+                    lines.append("")
+
+                # Variant evidence — tiered by importance
+                variant_key = f"S{idx}"
+                variant_entries = variant_map.get(variant_key, [])
+                image_variants = [v for v in variant_entries if v["render_mode"] == "image"]
+                text_variants = [v for v in variant_entries if v["render_mode"] == "text"]
+
+                if image_variants or text_variants:
+                    lines.append("**Detail Evidence:**")
+                    lines.append("")
+
+                for v in image_variants:
+                    if v["path"]:
+                        rel = _relative_path(v["path"], output_dir)
+                        lines.append(f"![{v['description']}]({rel})")
+                    # Render parameter table for ui_elements
+                    if v["ui_elements"]:
+                        lines.append("")
+                        lines.append("| Parameter | Value |")
+                        lines.append("|-----------|-------|")
+                        for ue in v["ui_elements"]:
+                            for param, val in ue.get("values", {}).items():
+                                lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
+                        lines.append("")
+
+                if text_variants:
+                    lines.append("**Observations:**")
+                    lines.append("")
+                    for v in text_variants:
+                        obs = v["description"]
+                        if v.get("ui_elements"):
+                            params = ", ".join(
+                                f"{ue.get('name','')}: {list(ue.get('values',{}).values())[0]}"
+                                for ue in v["ui_elements"]
+                                if ue.get("values")
+                            )
+                            if params:
+                                obs += f" ({params})"
+                        lines.append(f"- {obs}")
                     lines.append("")
 
                 # Reference node graph diagram if available (full diagram in appendix)
