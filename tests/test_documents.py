@@ -2027,3 +2027,67 @@ def test_section_renders_transition_text(tmp_path):
     path = compile_knowledge_doc(ctx, output_dir=tmp_path / "output")
     text = path.read_text()
     assert "*With the mesh modeled, the workflow shifts to UV preparation for texturing.*" in text
+
+
+def test_quick_reference_card_rendered(tmp_path):
+    """knowledge.md includes a Quick Reference section after Overview with software and top params."""
+    ctx = _make_rich_context()
+    # Ensure skill.software is present
+    ctx["skill"]["software"] = ["Blender 4.0", "3D-Coat"]
+    # Add variant_findings with high-importance ui_elements to sections
+    ctx["sections"][0]["variant_findings"] = [
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_0a.png",
+            "description": "Radius setting in sculpt mode",
+            "ui_elements": [
+                {"name": "Sculpt Brush", "values": {"radius": "50px", "strength": "0.8"}},
+            ],
+        },
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_0b.png",
+            "description": "Another sculpt setting",
+            "ui_elements": [
+                {"name": "Sculpt Brush", "values": {"radius": "50px"}},
+            ],
+        },
+    ]
+    ctx["sections"][1]["variant_findings"] = [
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_1a.png",
+            "description": "Brush radius again",
+            "ui_elements": [
+                {"name": "Paint Brush", "values": {"radius": "50px", "falloff": "smooth"}},
+            ],
+        },
+    ]
+    path = compile_knowledge_doc(ctx, tmp_path / "output")
+    text = path.read_text()
+    assert "## Quick Reference" in text
+    # Software listed
+    assert "Blender 4.0" in text
+    assert "3D-Coat" in text
+    # Most frequent param (radius appears 3x with value "50px") is in the table
+    qr_start = text.index("## Quick Reference")
+    # Find end of Quick Reference section (next ## heading)
+    next_heading = text.find("\n## ", qr_start + 1)
+    qr_section = text[qr_start:next_heading] if next_heading != -1 else text[qr_start:]
+    assert "radius" in qr_section
+    assert "50px" in qr_section
+    # Quick Reference appears after Overview
+    overview_start = text.index("## Overview")
+    assert qr_start > overview_start
+
+
+def test_quick_reference_card_absent_without_data(tmp_path):
+    """knowledge.md should NOT have Quick Reference when no software and no high-importance params."""
+    ctx = _make_rich_context()
+    ctx["skill"].pop("software", None)
+    # No variant_findings on sections
+    for sec in ctx["sections"]:
+        sec.pop("variant_findings", None)
+    path = compile_knowledge_doc(ctx, tmp_path / "output")
+    text = path.read_text()
+    assert "## Quick Reference" not in text

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 logger = logging.getLogger("visulize.export.documents")
@@ -396,6 +397,49 @@ def _is_domain_relevant(param: str, val: str) -> bool:
         if pattern in param_lower:
             return False
     return True
+
+
+def _render_quick_reference(
+    sections: list[dict], context: dict
+) -> list[str]:
+    """Render a Quick Reference card with software, layer stack, and top parameters."""
+    lines: list[str] = []
+
+    # Software
+    skill = context.get("skill", {})
+    software = skill.get("software", [])
+    if software:
+        lines.append("## Quick Reference")
+        lines.append("")
+        lines.append(f"**Software:** {', '.join(software)}")
+        lines.append("")
+
+    # Collect all parameter name/value pairs from high-importance variants
+    param_freq: dict[str, list[str]] = {}  # param_name -> [values]
+    for section in sections:
+        for vf in section.get("variant_findings", []):
+            importance = vf.get("importance", 0)
+            if importance < 4:
+                continue
+            for ue in vf.get("ui_elements", []):
+                for param, val in ue.get("values", {}).items():
+                    if _is_domain_relevant(param, str(val)):
+                        param_freq.setdefault(param, []).append(str(val))
+
+    if not param_freq and not software:
+        return []  # Nothing to show
+
+    # Rank by frequency, take top 10
+    ranked = sorted(param_freq.items(), key=lambda x: -len(x[1]))[:10]
+    if ranked:
+        lines.append("| Setting | Value |")
+        lines.append("|---------|-------|")
+        for param, values in ranked:
+            most_common = Counter(values).most_common(1)[0][0]
+            lines.append(f"| {param} | {most_common} |")
+        lines.append("")
+
+    return lines
 
 
 def _truncate_to_sentence(text: str, max_len: int = 120) -> str:
@@ -1005,6 +1049,11 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     else:
         lines.append("No summary available.")
         lines.append("")
+
+    # -- Quick Reference ---------------------------------------------------
+    quick_ref = _render_quick_reference(sections, context)
+    if quick_ref:
+        lines.extend(quick_ref)
 
     # -- Key Topics (from consolidated topic index) --------------------------
     topic_index_data = context.get("topic_index", {})
