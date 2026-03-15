@@ -2293,3 +2293,97 @@ class TestWorkloadTuningIntegration:
         # All should be stamped with sonnet
         for t in av:
             assert t.agent_model == "sonnet"
+
+
+class TestDeriveShaderMath:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_spawns_after_node_graph_completes(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [{"frame_path": "/f.png"}], "section_index": 0, "transcript": "shader", "section_topic": "test"},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "UV Distortion",
+            "graph_type": "material_graph",
+            "software": "Unreal Engine",
+            "mermaid": "graph LR\n  A[Add] --> B[Multiply]",
+            "nodes": [
+                {"id": "add", "label": "Add", "type": "math", "parameters": {}},
+                {"id": "mul", "label": "Multiply", "type": "math", "parameters": {"B": "0.019"}},
+            ],
+            "connections": [
+                {"from_node": "add", "from_socket": "Result", "to_node": "mul", "to_socket": "A"},
+            ],
+            "data_flow_description": "Adds UV offset then scales by intensity",
+        })
+        tasks = store.load_tasks(job.id)
+        dsm = [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
+        assert len(dsm) == 1
+        assert dsm[0].section_index == 0
+        assert dsm[0].context["graph_title"] == "UV Distortion"
+        assert len(dsm[0].context["nodes"]) == 2
+        assert len(dsm[0].context["connections"]) == 1
+
+    def test_skippable(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"skip_stages": ["derive_shader_math"]}
+        )
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [], "section_index": 0, "transcript": "", "section_topic": ""},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Test", "nodes": [{"id": "a", "label": "A", "type": "math", "parameters": {}}],
+            "connections": [], "data_flow_description": "test",
+        })
+        tasks = store.load_tasks(job.id)
+        dsm = [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
+        assert len(dsm) == 0
+
+    def test_idempotent(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [], "section_index": 0, "transcript": "", "section_topic": ""},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Test", "nodes": [{"id": "a", "label": "A", "type": "math", "parameters": {}}],
+            "connections": [], "data_flow_description": "test",
+        })
+        tasks = store.load_tasks(job.id)
+        dsm = [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
+        assert len(dsm) == 1
+
+    def test_model_stamped(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"models": {"derive_shader_math": "sonnet"}}
+        )
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [], "section_index": 0, "transcript": "", "section_topic": ""},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Test", "nodes": [], "connections": [], "data_flow_description": "test",
+        })
+        tasks = store.load_tasks(job.id)
+        dsm = [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
+        assert len(dsm) == 1
+        assert dsm[0].agent_model == "sonnet"
+
+    def test_fast_preset_skips_shader_math(self, tmp_path):
+        from visulize.config import resolve_options
+        opts = resolve_options(preset="fast")
+        assert "derive_shader_math" in opts["skip_stages"]
