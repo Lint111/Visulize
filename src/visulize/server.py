@@ -479,10 +479,17 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
 
+        # Build search index sidecar
+        from visulize.export.search_index import build_search_index
+        topic_idx_data = ctx.get("topic_index", {})
+        video_title = ctx.get("video_meta", {}).get("title", "") or ctx.get("title", "") or ""
+        build_search_index(job_dir, job_id, video_title, topic_idx_data)
+
         files = {
             "summary": str(knowledge_path),
             "instructions": str(knowledge_path),
             "skill": str(skill_path),
+            "search_index": str(output_dir / "search_index.json"),
         }
 
         # Include operations.json — prefer CONSOLIDATE_OPERATIONS (new per-section path),
@@ -934,6 +941,84 @@ async def export_artifacts(job_id: str) -> dict:
         job_id: The job ID.
     """
     return _handle_export_artifacts(job_id, _get_storage())
+
+
+@mcp.tool()
+async def search_knowledge(
+    query: str,
+    corpus: list[str] | None = None,
+    job_id: str | None = None,
+    verbose: bool = False,
+    page: int = 1,
+    page_size: int = 10,
+) -> dict:
+    """Search completed knowledge bases for techniques, skills, and operations.
+
+    Uses three-tier resolution: structured topic index → tag fuzzy match → full-text
+    keyword search. Returns paginated results with references to source chunks.
+
+    Args:
+        query: Search terms (e.g. "leaf shading", "noise node", "UV unwrapping").
+        corpus: Which artifact types to search. Defaults to ["knowledge", "skill"].
+            Options: "knowledge" (knowledge.md), "skill" (skill.md), "operations" (operations.json).
+        job_id: Search within a specific job. If omitted, searches all completed jobs.
+        verbose: If True, include full chunk content in results. Default False returns
+            references only (heading, line range, preview, images).
+        page: Page number, 1-indexed. Default 1.
+        page_size: Results per page. Default 10.
+    """
+    from visulize.search.engine import search_knowledge as _search
+
+    storage = _get_storage()
+
+    if job_id is not None:
+        job_dir = storage.get_job_dir(job_id)
+        job_dirs = [job_dir]
+    else:
+        job_dirs = storage.list_completed_job_dirs()
+
+    if not job_dirs:
+        return {"total": 0, "page": page, "page_size": page_size, "results": [],
+                "note": "No completed jobs found with exported artifacts."}
+
+    return _search(
+        query,
+        job_dirs=job_dirs,
+        corpus=corpus,
+        verbose=verbose,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@mcp.tool()
+async def rebuild_search_index(job_id: str) -> dict:
+    """Regenerate search_index.json for a completed job without re-exporting.
+
+    Use this to index existing completed jobs that were exported before search
+    indexing was added.
+
+    Args:
+        job_id: The job ID to rebuild the index for.
+    """
+    from visulize.export.search_index import build_search_index
+
+    storage = _get_storage()
+    job_dir = storage.get_job_dir(job_id)
+    if not (job_dir / "output" / "knowledge.md").exists():
+        return {"error": f"Job {job_id} has no exported artifacts. Run export_artifacts first."}
+
+    topic_idx = storage.load_topic_index(job_id)
+    topic_idx_data = topic_idx.to_dict() if topic_idx is not None else {}
+
+    job = storage.load_job(job_id)
+    source = ""
+    if job:
+        manifest = storage.load_manifest(job_id) or {}
+        source = manifest.get("video_meta", {}).get("title", "") or job.source or ""
+
+    index_path = build_search_index(job_dir, job_id, source, topic_idx_data)
+    return {"status": "rebuilt", "job_id": job_id, "index_path": str(index_path)}
 
 
 @mcp.tool()
