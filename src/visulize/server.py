@@ -551,6 +551,33 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
     }
 
 
+def _build_synthesis_search_index(storage: Storage, slug: str, topic: str) -> None:
+    """Build search_index.json for a synthesis document."""
+    from visulize.export.search_index import build_search_index
+    import shutil
+
+    syn_dir = storage.synthesis_dir / slug
+    tmp_output = syn_dir / "output"
+    tmp_output.mkdir(exist_ok=True)
+
+    # The index builder expects knowledge.md in output/
+    doc_path = syn_dir / "synthesis.md"
+    if doc_path.exists():
+        shutil.copy2(doc_path, tmp_output / "knowledge.md")
+
+    build_search_index(syn_dir, f"synthesis:{slug}", f"Synthesis: {topic}", {})
+
+    # Move index to topic dir root (synthesis layout)
+    idx_src = tmp_output / "search_index.json"
+    if idx_src.exists():
+        shutil.move(str(idx_src), str(syn_dir / "search_index.json"))
+
+    # Clean up temp output dir
+    for f in tmp_output.iterdir():
+        f.unlink()
+    tmp_output.rmdir()
+
+
 # --- MCP Tool Definitions ---
 
 
@@ -954,8 +981,16 @@ async def search_knowledge(
 ) -> dict:
     """Search completed knowledge bases for techniques, skills, and operations.
 
-    Uses three-tier resolution: structured topic index → tag fuzzy match → full-text
-    keyword search. Returns paginated results with references to source chunks.
+    Uses four-tier resolution: synthesis documents (Tier 0) → structured topic
+    index → tag fuzzy match → full-text keyword search. Synthesis docs are living
+    documents refined by agent feedback and ranked above raw job data.
+
+    If a matching synthesis document has accumulated enough unprocessed feedback,
+    returns a rewrite_requested response instead of search results. The calling
+    agent should rewrite the document, call submit_synthesis(), then re-search.
+
+    Results include a source_type field: "synthesis" for synthesis docs, "job"
+    for static job artifacts.
 
     Args:
         query: Search terms (e.g. "leaf shading", "noise node", "UV unwrapping").
@@ -988,6 +1023,7 @@ async def search_knowledge(
         verbose=verbose,
         page=page,
         page_size=page_size,
+        synthesis_dir=storage.synthesis_dir,
     )
 
 
@@ -1019,6 +1055,143 @@ async def rebuild_search_index(job_id: str) -> dict:
 
     index_path = build_search_index(job_dir, job_id, source, topic_idx_data)
     return {"status": "rebuilt", "job_id": job_id, "index_path": str(index_path)}
+
+
+@mcp.tool()
+async def submit_feedback(
+    query: str,
+    relevance: dict | None = None,
+    corrections: str | None = None,
+    synthesis: str | None = None,
+) -> dict:
+    """Submit feedback after using knowledge from search_knowledge.
+
+    Call this after completing a task that used search results. Feedback
+    refines synthesis documents over time — corrections fix errors,
+    synthesis contributions capture what you learned combining sources.
+
+    Args:
+        query: The original search query you used.
+        relevance: Map of {chunk_id: true/false} — which results were useful.
+        corrections: What was wrong or outdated in the knowledge.
+        synthesis: What you learned combining sources for your task.
+    """
+    from datetime import datetime, timezone
+    from visulize.search.topic_matcher import find_matching_topic, should_merge, slugify
+
+    storage = _get_storage()
+
+    feedback_entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "query": query,
+        "relevance": relevance,
+        "corrections": corrections,
+        "synthesis": synthesis,
+        "processed": False,
+    }
+
+    # Find matching synthesis doc
+    existing_topics = storage.list_synthesis_topics()
+    match = find_matching_topic(query, existing_topics)
+
+    if match is not None:
+        slug = match["slug"]
+        storage.append_synthesis_feedback(slug, feedback_entry)
+        meta = storage.load_synthesis_meta(slug)
+        if meta:
+            meta["pending_feedback_count"] = meta.get("pending_feedback_count", 0) + 1
+            meta["total_feedbacks"] = meta.get("total_feedbacks", 0) + 1
+            if query not in meta.get("source_queries", []):
+                meta.setdefault("source_queries", []).append(query)
+            storage.save_synthesis_meta(slug, meta)
+        return {"status": "feedback_recorded", "topic_slug": slug, "topic": match.get("topic", "")}
+
+    # Check merge candidate
+    merge_target = should_merge(query, existing_topics)
+    if merge_target is not None:
+        slug = merge_target["slug"]
+        storage.append_synthesis_feedback(slug, feedback_entry)
+        meta = storage.load_synthesis_meta(slug)
+        if meta:
+            meta["pending_feedback_count"] = meta.get("pending_feedback_count", 0) + 1
+            meta["total_feedbacks"] = meta.get("total_feedbacks", 0) + 1
+            if query not in meta.get("source_queries", []):
+                meta.setdefault("source_queries", []).append(query)
+            storage.save_synthesis_meta(slug, meta)
+        return {"status": "feedback_merged", "topic_slug": slug, "topic": merge_target.get("topic", "")}
+
+    # No match — create new synthesis topic
+    slug = slugify(query)
+    from visulize.search.engine import search_knowledge as _search
+    job_dirs = storage.list_completed_job_dirs()
+    top_results = _search(query, job_dirs=job_dirs, page_size=10, verbose=True) if job_dirs else {"results": []}
+    source_jobs = list({r["job_id"] for r in top_results.get("results", [])})
+
+    previews = "\n\n".join(
+        f"### {r.get('heading', 'Untitled')} ({r.get('source', '')})\n\n{r.get('content_preview', '')}"
+        for r in top_results.get("results", [])[:5]
+    )
+    stub_doc = (
+        f"---\ntopic: {query}\nsources: {source_jobs}\nconfidence: 0.0\n"
+        f"last_rewrite: null\nrewrite_count: 0\n---\n\n"
+        f"## Overview\n\n*Stub — will be rewritten on first threshold trigger.*\n\n"
+        f"## Source Material\n\n{previews}\n"
+    )
+
+    meta = {
+        "topic": query, "slug": slug,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "last_rewrite": None, "source_jobs": source_jobs,
+        "source_queries": [query], "pending_feedback_count": 1,
+        "rewrite_threshold": 3, "total_feedbacks": 1,
+        "total_reads": 0, "rewrite_count": 0,
+    }
+
+    storage.save_synthesis_meta(slug, meta)
+    storage.save_synthesis_doc(slug, stub_doc)
+    storage.append_synthesis_feedback(slug, feedback_entry)
+
+    # Build search index for the stub
+    _build_synthesis_search_index(storage, slug, query)
+
+    return {"status": "topic_created", "topic_slug": slug, "topic": query}
+
+
+@mcp.tool()
+async def submit_synthesis(topic_slug: str, updated_doc: str) -> dict:
+    """Submit a rewritten synthesis document after a rewrite_requested response.
+
+    Call this after rewriting a synthesis doc that search_knowledge flagged
+    for rewrite. The updated document replaces the current synthesis.md.
+
+    Args:
+        topic_slug: The topic slug from the rewrite_requested response.
+        updated_doc: The full rewritten markdown content.
+    """
+    from datetime import datetime, timezone
+
+    storage = _get_storage()
+
+    meta = storage.load_synthesis_meta(topic_slug)
+    if meta is None:
+        return {"error": f"Synthesis topic '{topic_slug}' not found."}
+
+    storage.save_synthesis_doc(topic_slug, updated_doc)
+    storage.mark_synthesis_feedback_processed(topic_slug)
+
+    meta["pending_feedback_count"] = 0
+    meta["rewrite_count"] = meta.get("rewrite_count", 0) + 1
+    meta["last_rewrite"] = datetime.now(timezone.utc).isoformat()
+    storage.save_synthesis_meta(topic_slug, meta)
+
+    # Rebuild search index
+    _build_synthesis_search_index(storage, topic_slug, meta.get("topic", ""))
+
+    return {
+        "status": "synthesis_updated",
+        "topic_slug": topic_slug,
+        "rewrite_count": meta["rewrite_count"],
+    }
 
 
 @mcp.tool()
