@@ -9,6 +9,7 @@ Resolution order (highest priority wins):
 
 from __future__ import annotations
 
+import json as _json
 import os
 
 # ---------------------------------------------------------------------------
@@ -26,7 +27,12 @@ DEFAULTS: dict[str, int | float | str] = {
 # ---------------------------------------------------------------------------
 
 PRESETS: dict[str, dict] = {
-    "fast": {"chunk_seconds": 900, "max_frames": 5},
+    "fast": {
+        "chunk_seconds": 900, "max_frames": 5, "whisper_model": "tiny", "scene_threshold": 35.0,
+        "max_variants_per_section": 4,
+        "models": {"analyze_variant": "sonnet", "summarize_transcript": "sonnet"},
+        "skip_stages": ["analyze_node_graph", "extract_code_blocks", "extract_equations"],
+    },
     "default": {},
     "detailed": {"chunk_seconds": 240, "max_frames": 12},
     "ultra": {"chunk_seconds": 120, "max_frames": 15},
@@ -36,10 +42,21 @@ PRESETS: dict[str, dict] = {
 # Environment variable mapping
 # ---------------------------------------------------------------------------
 
+def _parse_json(val: str) -> dict:
+    return _json.loads(val)
+
+
+def _parse_csv(val: str) -> list[str]:
+    return [s.strip() for s in val.split(",") if s.strip()]
+
+
 _ENV_MAP: dict[str, tuple[str, type]] = {
     "VISULIZE_CHUNK_SECONDS": ("chunk_seconds", float),
     "VISULIZE_MAX_FRAMES": ("max_frames", int),
     "VISULIZE_WHISPER_MODEL": ("whisper_model", str),
+    "VISULIZE_MAX_VARIANTS_PER_SECTION": ("max_variants_per_section", int),
+    "VISULIZE_MODELS": ("models", _parse_json),
+    "VISULIZE_SKIP_STAGES": ("skip_stages", _parse_csv),
 }
 
 

@@ -1,5 +1,6 @@
 """Tests for pipeline configuration resolution."""
 
+import json
 import os
 import pytest
 from visulize.config import resolve_options, DEFAULTS, PRESETS
@@ -91,3 +92,46 @@ class TestResolveOptions:
         monkeypatch.setenv("VISULIZE_MAX_FRAMES", "not_a_number")
         opts = resolve_options()
         assert opts["max_frames"] == DEFAULTS["max_frames"]
+
+
+class TestWorkloadTuningOptions:
+    def test_max_variants_per_section_env(self, monkeypatch):
+        monkeypatch.setenv("VISULIZE_MAX_VARIANTS_PER_SECTION", "6")
+        opts = resolve_options()
+        assert opts["max_variants_per_section"] == 6
+
+    def test_models_env(self, monkeypatch):
+        monkeypatch.setenv("VISULIZE_MODELS", '{"analyze_variant": "sonnet"}')
+        opts = resolve_options()
+        assert opts["models"] == {"analyze_variant": "sonnet"}
+
+    def test_skip_stages_env(self, monkeypatch):
+        monkeypatch.setenv("VISULIZE_SKIP_STAGES", "analyze_node_graph,extract_equations")
+        opts = resolve_options()
+        assert opts["skip_stages"] == ["analyze_node_graph", "extract_equations"]
+
+    def test_fast_preset_has_workload_tuning(self):
+        opts = resolve_options(preset="fast")
+        assert opts["max_variants_per_section"] == 4
+        assert opts["models"]["analyze_variant"] == "sonnet"
+        assert "analyze_node_graph" in opts["skip_stages"]
+
+    def test_default_preset_no_workload_limits(self):
+        opts = resolve_options(preset="default")
+        assert "max_variants_per_section" not in opts
+        assert opts.get("models", {}) == {}
+        assert opts.get("skip_stages", []) == []
+
+    def test_explicit_models_override_preset(self):
+        opts = resolve_options(
+            options={"models": {"analyze_variant": "opus"}},
+            preset="fast",
+        )
+        assert opts["models"]["analyze_variant"] == "opus"
+
+    def test_explicit_max_variants_override_preset(self):
+        opts = resolve_options(
+            options={"max_variants_per_section": 12},
+            preset="fast",
+        )
+        assert opts["max_variants_per_section"] == 12
