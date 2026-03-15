@@ -1,9 +1,12 @@
 """Search engine — three-tier search over search_index.json artifacts."""
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("visulize.search.engine")
 
 _CORPUS_FILE_MAP: dict[str, str] = {
     "knowledge": "knowledge.md",
@@ -19,10 +22,16 @@ def _tokenize_query(query: str) -> list[str]:
     return [t for t in re.split(r"\W+", query.lower()) if t]
 
 
-def _load_index(job_dir: Path) -> dict[str, Any]:
-    """Load search_index.json from job_dir/output/."""
+def _load_index(job_dir: Path) -> dict[str, Any] | None:
+    """Load search_index.json from job_dir/output/. Returns None if missing or corrupt."""
     index_path = job_dir / "output" / "search_index.json"
-    return json.loads(index_path.read_text())
+    if not index_path.exists():
+        return None
+    try:
+        return json.loads(index_path.read_text())
+    except (json.JSONDecodeError, OSError):
+        logger.warning("Failed to load search index from %s", index_path)
+        return None
 
 
 def _filter_by_corpus(
@@ -79,6 +88,8 @@ def search_knowledge(
 
     for job_dir in job_dirs:
         index = _load_index(job_dir)
+        if index is None:
+            continue
         job_id = index.get("job_id", "")
         source = index.get("source", "")
         chunks = _filter_by_corpus(index.get("chunks", []), corpus)
