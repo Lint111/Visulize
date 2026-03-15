@@ -665,8 +665,11 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "2 = Confirms what is already visible in the full keyframe. "
             "1 = Generic viewport angle or redundant crop. "
             "Be honest — most grid tiles of generic viewport are 1-2. "
-            "Crops of parameter panels with readable values are 4-5."
+            "Crops of parameter panels with readable values are 4-5. "
+            "HEADLINE: Write a short headline (max 15 words) summarizing the single most "
+            "important finding in this variant. This will be used as image caption text."
         ),
+        "headline": "Max 15-word caption summarizing the key finding in this variant",
         "importance": "1-5 integer rating of this variant's analytical value",
         "importance_rationale": "One sentence explaining the rating",
         "findings": {

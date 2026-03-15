@@ -398,6 +398,20 @@ def _is_domain_relevant(param: str, val: str) -> bool:
     return True
 
 
+def _truncate_to_sentence(text: str, max_len: int = 120) -> str:
+    """Truncate text to first sentence, capped at max_len characters."""
+    if not text:
+        return "Visual reference"
+    # Find first sentence boundary
+    for sep in (". ", ".\n"):
+        pos = text.find(sep)
+        if 0 < pos < max_len:
+            return text[:pos + 1]
+    if len(text) <= max_len:
+        return text
+    return text[:max_len - 1] + "\u2026"
+
+
 def _append_variant_evidence(
     lines: list[str],
     variant_entries: list[dict],
@@ -416,7 +430,8 @@ def _append_variant_evidence(
     for v in image_variants:
         if v["path"]:
             rel = _relative_path(v["path"], output_dir)
-            lines.append(f"![{v['description']}]({rel})")
+            caption = v.get("headline") or _truncate_to_sentence(v["description"], max_len=120)
+            lines.append(f"![{caption}]({rel})")
         if v["ui_elements"]:
             filtered_rows = []
             for ue in v["ui_elements"]:

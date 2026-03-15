@@ -1987,3 +1987,29 @@ def test_parameter_table_filters_generic_ui_state():
     assert "Select Box" not in joined
     # Non-generic viewport param kept
     assert "shading" in joined
+
+
+def test_variant_evidence_uses_headline_for_alt_text():
+    """Image alt-text uses headline field when available, falls back to truncated description."""
+    variant_entries = [
+        {
+            "render_mode": "image",
+            "path": "/fake/variant1.png",
+            "description": "A very long description that goes on and on about the layer panel showing multiple layers stacked vertically",
+            "headline": "Layer panel with 6 paint layers",
+            "ui_elements": [],
+        },
+        {
+            "render_mode": "image",
+            "path": "/fake/variant2.png",
+            "description": "Another very long description that explains the brush settings toolbar in great detail with many parameters listed and various options shown",
+            "ui_elements": [],
+        },
+    ]
+    lines: list[str] = []
+    _append_variant_evidence(lines, variant_entries, Path("/fake/output"))
+    joined = "\n".join(lines)
+    # Uses headline when present
+    assert "Layer panel with 6 paint layers" in joined
+    # Falls back to truncated description (not full long description)
+    assert "Another very long description that explains the brush settings toolbar in great detail with many parameters listed and various options shown" not in joined
