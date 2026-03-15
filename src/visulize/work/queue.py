@@ -53,6 +53,7 @@ class WorkQueue:
         context: dict,
         section_index: int | None = None,
         depends_on: list[str] | None = None,
+        agent_model: str | None = None,
     ) -> Task:
         # Inject result schema into context so agents know what to return
         schema = get_schema(task_type)
@@ -65,6 +66,7 @@ class WorkQueue:
             context=context,
             section_index=section_index,
             depends_on=depends_on,
+            agent_model=agent_model,
         )
         tasks = self._storage.load_tasks(job_id)
         tasks.append(task)

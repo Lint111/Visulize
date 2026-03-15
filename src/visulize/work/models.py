@@ -179,6 +179,7 @@ class Task:
         context: dict,
         section_index: int | None = None,
         depends_on: list[str] | None = None,
+        agent_model: str | None = None,
     ) -> Task:
         return cls(
             id=uuid.uuid4().hex[:12],
@@ -188,6 +189,7 @@ class Task:
             section_index=section_index,
             depends_on=depends_on or [],
             context=context,
+            agent_model=agent_model,
         )
 
     def claim(self, agent_model: str | None = None) -> None:
