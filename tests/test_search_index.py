@@ -146,3 +146,34 @@ class TestBuildSearchIndex:
         assert data["chunks"] == []
         assert data["topics"] == {}
         assert data["operations_by_category"] == {}
+
+
+def test_search_end_to_end(tmp_path):
+    """Full flow: build index → search → verify results."""
+    from visulize.export.search_index import build_search_index
+    from visulize.search.engine import search_knowledge
+
+    job_dir = _write_fixtures(tmp_path)
+    build_search_index(job_dir, "abc123", "Test Video", SAMPLE_TOPIC_INDEX)
+
+    # Structured match
+    result = search_knowledge("leaf texture", job_dirs=[job_dir])
+    assert result["total"] > 0
+    assert any(r["tier"] == "structured" for r in result["results"])
+
+    # Verbose mode
+    result_v = search_knowledge("leaf texture", job_dirs=[job_dir], verbose=True)
+    assert all("content" in r for r in result_v["results"])
+
+    # Operations corpus
+    result_ops = search_knowledge("sculpting", job_dirs=[job_dir], corpus=["operations"])
+    assert result_ops["total"] > 0
+
+    # Pagination
+    result_p1 = search_knowledge("leaf", job_dirs=[job_dir], page=1, page_size=1)
+    assert len(result_p1["results"]) == 1
+    assert result_p1["total"] >= 2
+
+    # Cross-job (passing same dir twice)
+    result_cross = search_knowledge("leaf", job_dirs=[job_dir, job_dir])
+    assert result_cross["total"] >= 2
