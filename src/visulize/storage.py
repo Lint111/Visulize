@@ -390,6 +390,39 @@ class Storage:
             logger.warning("Failed to read %s: %s", path, exc)
             return None
 
+    # --- Search Index ---
+
+    def save_search_index(self, job_id: str, index: dict) -> None:
+        """Write search_index.json to the job's output directory."""
+        job_dir = self.get_job_dir(job_id)
+        output_dir = job_dir / "output"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        self._atomic_write(output_dir / "search_index.json", json.dumps(index, indent=2))
+
+    def load_search_index(self, job_id: str) -> dict | None:
+        """Load search_index.json from job output directory."""
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return None
+        path = resolved / "output" / "search_index.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
+
+    def list_completed_job_dirs(self) -> list[Path]:
+        """Return job directories that have exported artifacts (output/knowledge.md)."""
+        result = []
+        for d in sorted(self.data_dir.iterdir()):
+            if not d.is_dir() or d.name == "ref_assets":
+                continue
+            if (d / "output" / "knowledge.md").exists():
+                result.append(d)
+        return result
+
     # --- Frame Variants ---
 
     def _variant_manifest_path(self, job_id: str, section_index: int) -> Path:
