@@ -157,3 +157,8 @@ class TestSection:
         restored = Section.from_dict(d)
         assert restored.index == 1
         assert restored.keyframe_paths == ["/a.png"]
+
+
+def test_derive_shader_math_task_type():
+    assert TaskType.DERIVE_SHADER_MATH == "derive_shader_math"
+    assert TaskType("derive_shader_math") == TaskType.DERIVE_SHADER_MATH

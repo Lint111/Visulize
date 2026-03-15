@@ -412,6 +412,8 @@ class Scheduler:
             spawned.extend(self._try_spawn_generate_variants(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_extract_section_operations(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_compile(job_id, tasks))
+        elif fresh.type == TaskType.ANALYZE_NODE_GRAPH:
+            spawned.extend(self._try_spawn_derive_shader_math(job_id, tasks, fresh))
         elif fresh.type == TaskType.GENERATE_VARIANTS:
             spawned.extend(self._try_spawn_analyze_variants(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANALYZE_VARIANT:
@@ -717,7 +719,7 @@ class Scheduler:
 
     _SKIPPABLE_STAGES = frozenset({
         "analyze_node_graph", "extract_code_blocks", "extract_equations",
-        "generate_variants",
+        "generate_variants", "derive_shader_math",
     })
 
     def _should_skip_stage(self, job_id: str, task_type_value: str) -> bool:
@@ -766,6 +768,37 @@ class Scheduler:
             )
             created.append(task)
         return created
+
+    def _try_spawn_derive_shader_math(
+        self, job_id: str, tasks: list[Task], completed_node_graph: Task
+    ) -> list[Task]:
+        """Spawn derive_shader_math after analyze_node_graph completes."""
+        if self._should_skip_stage(job_id, "derive_shader_math"):
+            return []
+
+        already_exists = any(
+            t.type == TaskType.DERIVE_SHADER_MATH
+            and t.section_index == completed_node_graph.section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        result = completed_node_graph.result or {}
+        task = self._queue.create_task(
+            job_id, TaskType.DERIVE_SHADER_MATH,
+            section_index=completed_node_graph.section_index,
+            depends_on=[completed_node_graph.id],
+            context={
+                "nodes": result.get("nodes", []),
+                "connections": result.get("connections", []),
+                "graph_title": result.get("graph_title", ""),
+                "data_flow_description": result.get("data_flow_description", ""),
+                "section_index": completed_node_graph.section_index,
+            },
+            agent_model=self._get_model_for_type(job_id, TaskType.DERIVE_SHADER_MATH),
+        )
+        return [task]
 
     def _try_spawn_compile(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn consolidate_topics after ALL annotate_section tasks complete."""

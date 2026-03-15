@@ -108,3 +108,16 @@ def test_annotate_section_schema_has_transition():
     """annotate_section result schema includes transition_from_previous field."""
     schema = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]
     assert "transition_from_previous" in schema
+
+
+def test_derive_shader_math_schema():
+    from visulize.work.schemas import get_schema
+    schema = get_schema(TaskType.DERIVE_SHADER_MATH)
+    assert schema is not None
+    assert "_prompt" in schema
+    assert "hlsl" in schema
+    assert "functions" in schema
+    assert "math" in schema
+    assert "section_index" in schema
+    assert "HLSL" in schema["_prompt"]
+    assert "LaTeX" in schema["_prompt"]

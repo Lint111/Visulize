@@ -33,7 +33,7 @@ PRESETS: dict[str, dict] = {
         "chunk_seconds": 900, "max_frames": 5, "whisper_model": "tiny", "scene_threshold": 35.0,
         "max_variants_per_section": 4,
         "models": {"analyze_variant": "sonnet", "summarize_transcript": "sonnet"},
-        "skip_stages": ["analyze_node_graph", "extract_code_blocks", "extract_equations"],
+        "skip_stages": ["analyze_node_graph", "extract_code_blocks", "extract_equations", "derive_shader_math"],
     },
     "default": {},  # uses DEFAULTS which has whisper_model: "base"
     "detailed": {"chunk_seconds": 240, "max_frames": 12, "whisper_model": "small", "scene_threshold": 24.0, "frame_quality": 90},

@@ -152,6 +152,52 @@ RESULT_SCHEMAS: dict[str, dict] = {
             }
         ],
     },
+    TaskType.DERIVE_SHADER_MATH: {
+        "_description": "Derive engine-agnostic HLSL shader code and LaTeX math from a node graph structure.",
+        "_prompt": (
+            "You are translating a visual node graph into engine-agnostic HLSL shader code and LaTeX math formulas. "
+            "You receive structured data: a list of nodes (with types and parameters) and connections between them. "
+            "STEPS: "
+            "1. Trace the data flow from inputs to outputs using the connections list. "
+            "2. Translate each node into its HLSL equivalent operation (e.g., Lerp node → lerp(), "
+            "   Multiply node → a * b, Component Mask R,G → .rg, SceneTexture → texture.Sample()). "
+            "3. Compose a complete HLSL code block implementing the full graph. Use standard HLSL types "
+            "   (float, float2, float3, float4, Texture2D, SamplerState). "
+            "4. Break the code into named functions when the graph has logical sub-operations. "
+            "5. For each core mathematical concept, write a LaTeX formula with variable definitions. "
+            "HLSL GUIDELINES: "
+            "- Write portable HLSL that works in any engine (Unity, UE, custom). "
+            "- Use Texture2D.Sample(SamplerState, float2 uv) for texture reads. "
+            "- Use standard intrinsics: lerp, saturate, clamp, ceil, dot, normalize, mul. "
+            "- Name parameters descriptively (intensity, fadeAmount, not param1). "
+            "- Do NOT use engine-specific APIs (no UE material functions, no Unity macros). "
+            "LATEX GUIDELINES: "
+            "- Express the core math concept, not every line of code. "
+            "- Use \\mathbf{} for vectors, plain italic for scalars. "
+            "- Include a variables table mapping symbols to meanings. "
+            "- Focus on the key insight (e.g., UV distortion is uv' = uv + N_rg * k)."
+        ),
+        "graph_title": "Title carried from source node graph",
+        "hlsl": "// Complete HLSL implementation of the node graph\nfloat2 offset = normalMap.Sample(s, worldUV).rg * intensity;",
+        "functions": [
+            {
+                "name": "FunctionName",
+                "signature": "float3 FunctionName(Texture2D tex, SamplerState s, float2 uv, float param)",
+                "body": "// Function body\nreturn tex.Sample(s, uv) * param;",
+                "description": "What this function does",
+            }
+        ],
+        "math": [
+            {
+                "concept": "Name of the mathematical concept",
+                "latex": "\\mathbf{uv'} = \\mathbf{uv} + \\mathbf{N}_{rg} \\cdot k",
+                "variables": {
+                    "symbol": "meaning",
+                },
+            }
+        ],
+        "section_index": 0,
+    },
     TaskType.EXTRACT_CODE_BLOCKS: {
         "_description": "Extract code blocks from flagged video frames using OCR and transcript cross-referencing.",
         "_prompt": (

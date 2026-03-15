@@ -463,6 +463,19 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
                 for t in equation_tasks
             }
 
+        # Inject shader math from completed derive_shader_math tasks
+        shader_math_tasks = [
+            t for t in tasks
+            if t.type == TaskType.DERIVE_SHADER_MATH
+            and t.status == TaskStatus.COMPLETED
+            and t.result
+        ]
+        if shader_math_tasks:
+            ctx["shader_math"] = {
+                t.section_index: t.result
+                for t in shader_math_tasks
+            }
+
         knowledge_path = compile_knowledge_doc(ctx, output_dir)
         skill_path = compile_skill_doc(ctx, output_dir)
 
