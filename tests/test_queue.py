@@ -181,6 +181,23 @@ class TestWorkQueue:
         assert len(result["tasks"]) == 1
         assert result["tasks"][0]["agent_model"] == "sonnet"
 
+    def test_create_task_with_agent_model(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+
+        task = queue.create_task(
+            job.id, TaskType.ANALYZE_VARIANT,
+            context={"x": 1},
+            agent_model="sonnet",
+        )
+        assert task.agent_model == "sonnet"
+
+        # Verify persistence
+        tasks = store.load_tasks(job.id)
+        assert tasks[0].agent_model == "sonnet"
+
     def test_submit_result_auto_cascades_without_orchestrator(self, tmp_path):
         """WorkQueue.submit_result() must trigger cascade scheduling
         even when called directly (no TaskOrchestrator wrapper).

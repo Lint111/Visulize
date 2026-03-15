@@ -1994,3 +1994,302 @@ class TestEnrichSectionsVariantFields:
         vf = enriched[0]["variant_findings"][0]
         assert vf["importance"] == 3  # default when not provided
         assert vf["variant_path"] == ""  # default when not provided
+
+
+class TestVariantCap:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_variant_cap_limits_spawned_tasks(self, tmp_path):
+        """max_variants_per_section=2 spawns only the 2 highest-importance variants."""
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"max_variants_per_section": 2}
+        )
+        gv = queue.create_task(
+            job.id, TaskType.GENERATE_VARIANTS, section_index=0,
+            context={"frame_paths": ["/f.png"], "annotations": {}, "section_index": 0},
+        )
+        queue.claim(gv.id, job.id)
+        queue.submit_result(gv.id, job.id, result={
+            "variants": [
+                {"variant_path": "/v0.png", "importance": 2, "variant_type": "crop", "description": "low"},
+                {"variant_path": "/v1.png", "importance": 5, "variant_type": "crop", "description": "high"},
+                {"variant_path": "/v2.png", "importance": 1, "variant_type": "crop", "description": "lowest"},
+                {"variant_path": "/v3.png", "importance": 4, "variant_type": "crop", "description": "medium"},
+            ],
+        })
+
+        tasks = store.load_tasks(job.id)
+        av_tasks = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av_tasks) == 2
+        descriptions = {t.context["description"] for t in av_tasks}
+        assert descriptions == {"high", "medium"}
+
+    def test_no_variant_cap_spawns_all(self, tmp_path):
+        """Without max_variants_per_section, all variants are spawned."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        gv = queue.create_task(
+            job.id, TaskType.GENERATE_VARIANTS, section_index=0,
+            context={"frame_paths": ["/f.png"], "annotations": {}, "section_index": 0},
+        )
+        queue.claim(gv.id, job.id)
+        queue.submit_result(gv.id, job.id, result={
+            "variants": [
+                {"variant_path": "/v0.png", "importance": 2, "variant_type": "crop"},
+                {"variant_path": "/v1.png", "importance": 5, "variant_type": "crop"},
+                {"variant_path": "/v2.png", "importance": 1, "variant_type": "crop"},
+            ],
+        })
+
+        tasks = store.load_tasks(job.id)
+        av_tasks = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av_tasks) == 3
+
+
+class TestModelStamping:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_model_stamped_on_analyze_variant(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"models": {"analyze_variant": "sonnet"}}
+        )
+        gv = queue.create_task(
+            job.id, TaskType.GENERATE_VARIANTS, section_index=0,
+            context={"frame_paths": ["/f.png"], "annotations": {}, "section_index": 0},
+        )
+        queue.claim(gv.id, job.id)
+        queue.submit_result(gv.id, job.id, result={
+            "variants": [{"variant_path": "/v.png", "variant_type": "crop"}],
+        })
+
+        tasks = store.load_tasks(job.id)
+        av = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av) == 1
+        assert av[0].agent_model == "sonnet"
+
+    def test_no_models_dict_leaves_agent_model_none(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        gv = queue.create_task(
+            job.id, TaskType.GENERATE_VARIANTS, section_index=0,
+            context={"frame_paths": ["/f.png"], "annotations": {}, "section_index": 0},
+        )
+        queue.claim(gv.id, job.id)
+        queue.submit_result(gv.id, job.id, result={
+            "variants": [{"variant_path": "/v.png", "variant_type": "crop"}],
+        })
+
+        tasks = store.load_tasks(job.id)
+        av = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av) == 1
+        assert av[0].agent_model is None
+
+    def test_model_stamped_on_initial_tasks(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"models": {"summarize_transcript": "haiku"}}
+        )
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 10]}]
+        tasks = scheduler.spawn_initial_tasks(job.id, sections)
+        st = [t for t in tasks if t.type == TaskType.SUMMARIZE_TRANSCRIPT]
+        af = [t for t in tasks if t.type == TaskType.ANALYZE_FRAMES]
+        assert st[0].agent_model == "haiku"
+        assert af[0].agent_model is None
+
+
+class TestSkipStages:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_skip_node_graph_analysis(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"skip_stages": ["analyze_node_graph"]}
+        )
+        af = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=0,
+            context={
+                "frame_paths": ["/f.png"],
+                "transcript": "node graph visible",
+                "section_index": 0,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={
+            "analysis": {
+                "contains_node_graph": True,
+                "node_graph_frames": ["/f.png"],
+                "frame_descriptions": [
+                    {"contains_node_graph": True, "node_graph_type": "shader", "description": "test"},
+                ],
+            },
+        })
+
+        tasks = store.load_tasks(job.id)
+        ng = [t for t in tasks if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng) == 0
+
+    def test_skip_generate_variants(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"skip_stages": ["generate_variants"]}
+        )
+        af = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=0,
+            context={"frame_paths": ["/f.png"], "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5]},
+        )
+        st = queue.create_task(
+            job.id, TaskType.SUMMARIZE_TRANSCRIPT, section_index=0,
+            context={"transcript": "hi", "section_index": 0, "timestamp_range": [0, 5]},
+        )
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={"analysis": {"description": "test"}})
+        queue.claim(st.id, job.id)
+        queue.submit_result(st.id, job.id, result={"summary": "test"})
+
+        tasks = store.load_tasks(job.id)
+        ann = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(ann) == 1
+        queue.claim(ann[0].id, job.id)
+        queue.submit_result(ann[0].id, job.id, result={"annotations": {}})
+
+        tasks = store.load_tasks(job.id)
+        gv = [t for t in tasks if t.type == TaskType.GENERATE_VARIANTS]
+        assert len(gv) == 0
+
+    def test_no_skip_stages_spawns_normally(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        af = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=0,
+            context={
+                "frame_paths": ["/f.png"],
+                "transcript": "node graph",
+                "section_index": 0,
+                "timestamp_range": [0, 10],
+            },
+        )
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={
+            "analysis": {
+                "contains_node_graph": True,
+                "frame_descriptions": [
+                    {"contains_node_graph": True, "node_graph_type": "shader", "description": "test"},
+                ],
+            },
+        })
+
+        tasks = store.load_tasks(job.id)
+        ng = [t for t in tasks if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng) == 1
+
+    def test_cannot_skip_core_stages(self, tmp_path):
+        store, job, queue, scheduler = self._setup(
+            tmp_path, options={"skip_stages": ["annotate_section"]}
+        )
+        af = queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, section_index=0,
+            context={"frame_paths": ["/f.png"], "transcript": "hi", "section_index": 0, "timestamp_range": [0, 5]},
+        )
+        st = queue.create_task(
+            job.id, TaskType.SUMMARIZE_TRANSCRIPT, section_index=0,
+            context={"transcript": "hi", "section_index": 0, "timestamp_range": [0, 5]},
+        )
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={"analysis": {}})
+        queue.claim(st.id, job.id)
+        queue.submit_result(st.id, job.id, result={"summary": "test"})
+
+        tasks = store.load_tasks(job.id)
+        ann = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(ann) == 1
+
+
+class TestWorkloadTuningIntegration:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_fast_preset_full_pipeline(self, tmp_path):
+        """Fast preset: variant cap=4, sonnet model, skips node graphs/code/equations."""
+        from visulize.config import resolve_options
+        opts = resolve_options(preset="fast")
+        store, job, queue, scheduler = self._setup(tmp_path, options=opts)
+
+        # Spawn initial tasks
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 10]}]
+        initial = scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Check model stamps on initial tasks
+        st = [t for t in initial if t.type == TaskType.SUMMARIZE_TRANSCRIPT][0]
+        assert st.agent_model == "sonnet"  # from fast preset models
+
+        # Complete analyze_frames with node graph flag
+        af = [t for t in initial if t.type == TaskType.ANALYZE_FRAMES][0]
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={
+            "analysis": {
+                "contains_node_graph": True,
+                "frame_descriptions": [
+                    {"contains_node_graph": True, "node_graph_type": "shader", "description": "test"},
+                ],
+            },
+        })
+
+        # Node graph should NOT have spawned (in skip_stages)
+        tasks = store.load_tasks(job.id)
+        ng = [t for t in tasks if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng) == 0
+
+        # Complete summarize, drive to annotate
+        queue.claim(st.id, job.id)
+        queue.submit_result(st.id, job.id, result={"summary": "test"})
+        tasks = store.load_tasks(job.id)
+        ann = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(ann) == 1
+
+        queue.claim(ann[0].id, job.id)
+        queue.submit_result(ann[0].id, job.id, result={"annotations": {}})
+
+        # generate_variants should have spawned (not in skip_stages for fast preset)
+        tasks = store.load_tasks(job.id)
+        gv = [t for t in tasks if t.type == TaskType.GENERATE_VARIANTS]
+        assert len(gv) == 1
+
+        # Complete generate_variants with 6 variants
+        queue.claim(gv[0].id, job.id)
+        queue.submit_result(gv[0].id, job.id, result={
+            "variants": [
+                {"variant_path": f"/v{i}.png", "importance": 5 - i, "variant_type": "crop"}
+                for i in range(6)
+            ],
+        })
+
+        # Only top 4 should have spawned (max_variants_per_section=4)
+        tasks = store.load_tasks(job.id)
+        av = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av) == 4
+
+        # All should be stamped with sonnet
+        for t in av:
+            assert t.agent_model == "sonnet"
