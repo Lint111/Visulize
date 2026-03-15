@@ -2136,3 +2136,85 @@ def test_quick_reference_card_absent_without_data(tmp_path):
     path = compile_knowledge_doc(ctx, tmp_path / "output")
     text = path.read_text()
     assert "## Quick Reference" not in text
+
+
+# ---------------------------------------------------------------------------
+# Shader Code section in knowledge.md
+# ---------------------------------------------------------------------------
+
+
+class TestShaderCodeSection:
+    def test_shader_code_rendered_in_knowledge(self, tmp_path):
+        """Shader math results render as a Shader Code section in knowledge.md."""
+        ctx = _make_rich_context()
+        ctx["shader_math"] = {
+            0: {
+                "graph_title": "UV Distortion",
+                "hlsl": "float2 offset = normalMap.Sample(s, worldUV).rg * intensity;",
+                "functions": [
+                    {
+                        "name": "ApplyUVDistortion",
+                        "signature": "float3 ApplyUVDistortion(...)",
+                        "body": "return tex.Sample(s, uv);",
+                        "description": "Displaces screen UVs using normal map R,G channels",
+                    }
+                ],
+                "math": [
+                    {
+                        "concept": "UV Distortion",
+                        "latex": "\\mathbf{uv'} = \\mathbf{uv} + \\mathbf{N}_{rg} \\cdot k",
+                        "variables": {
+                            "uv": "screen-space texture coordinates",
+                            "N_rg": "normal map red and green channels",
+                            "k": "distortion intensity scalar",
+                        },
+                    }
+                ],
+                "section_index": 0,
+            },
+        }
+        path = compile_knowledge_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+
+        assert "## Shader Code" in text
+        assert "### UV Distortion" in text
+        assert "```hlsl" in text
+        assert "normalMap.Sample" in text
+        assert "$$" in text
+        assert "screen-space texture coordinates" in text
+        assert "ApplyUVDistortion" in text
+
+    def test_no_shader_code_when_absent(self, tmp_path):
+        """No Shader Code section when shader_math is empty."""
+        ctx = _make_rich_context()
+        # Ensure no shader_math key
+        ctx.pop("shader_math", None)
+        path = compile_knowledge_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+        assert "## Shader Code" not in text
+
+    def test_no_shader_code_when_empty_dict(self, tmp_path):
+        """No Shader Code section when shader_math is empty dict."""
+        ctx = _make_rich_context()
+        ctx["shader_math"] = {}
+        path = compile_knowledge_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+        assert "## Shader Code" not in text
+
+
+class TestShaderMathSkillCrossRef:
+    def test_skill_references_shader_code(self, tmp_path):
+        """skill.md cross-references shader code when shader_math exists."""
+        ctx = _make_rich_context()
+        ctx["shader_math"] = {
+            0: {
+                "graph_title": "UV Distortion",
+                "hlsl": "float x = 1;",
+                "functions": [],
+                "math": [],
+                "section_index": 0,
+            },
+        }
+        path = compile_skill_doc(ctx, tmp_path / "output")
+        text = path.read_text()
+        assert "shader code" in text.lower()

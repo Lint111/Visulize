@@ -1488,6 +1488,71 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append("*Note: partially visible in frame*")
                     lines.append("")
 
+    # -- Shader Code (derived from node graphs) ----------------------------
+    shader_math_ctx = context.get("shader_math", {})
+    if shader_math_ctx:
+        lines.append("## Shader Code")
+        lines.append("")
+        for si in sorted(shader_math_ctx.keys()):
+            sm = shader_math_ctx[si]
+            if not isinstance(sm, dict):
+                continue
+            title = sm.get("graph_title", f"Section {si}")
+            sec_title = idx_to_title.get(si, f"Section {si}")
+            flow_desc = sm.get("data_flow_description", "")
+
+            lines.append(f"### {title}")
+            lines.append("")
+            lines.append(f"**Section:** {sec_title}")
+            lines.append("")
+            if flow_desc:
+                lines.append(f"**Data flow:** {flow_desc}")
+                lines.append("")
+
+            # HLSL code block
+            hlsl = sm.get("hlsl", "")
+            if hlsl:
+                lines.append("```hlsl")
+                lines.append(hlsl)
+                lines.append("```")
+                lines.append("")
+
+            # Named functions
+            functions = sm.get("functions", [])
+            if functions:
+                for fn in functions:
+                    if not isinstance(fn, dict):
+                        continue
+                    fname = fn.get("name", "unnamed")
+                    desc = fn.get("description", "")
+                    if desc:
+                        lines.append(f"**`{fname}`**: {desc}")
+                        lines.append("")
+
+            # LaTeX math
+            math_entries = sm.get("math", [])
+            if math_entries:
+                lines.append("**Math:**")
+                lines.append("")
+                for m in math_entries:
+                    if not isinstance(m, dict):
+                        continue
+                    concept = m.get("concept", "")
+                    latex = m.get("latex", "")
+                    variables = m.get("variables", {})
+                    if concept:
+                        lines.append(f"*{concept}:*")
+                        lines.append("")
+                    if latex:
+                        lines.append(f"$${latex}$$")
+                        lines.append("")
+                    if variables and isinstance(variables, dict):
+                        lines.append("| Variable | Meaning |")
+                        lines.append("|----------|---------|")
+                        for sym, meaning in variables.items():
+                            lines.append(f"| ${sym}$ | {meaning} |")
+                        lines.append("")
+
     # -- Generate TOC from rendered headings and replace placeholder --------
     toc_lines = ["## Table of Contents", ""]
     for line in lines:
@@ -1908,6 +1973,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 equations_ctx = context.get("equations", {})
                 if idx in equations_ctx:
                     lines.append(f"  - *See `knowledge.md` for mathematical formulas*")
+                shader_math_ctx = context.get("shader_math", {})
+                if idx in shader_math_ctx:
+                    sm_title = shader_math_ctx[idx].get("graph_title", "shader code")
+                    lines.append(f"  - *See `knowledge.md` for {sm_title} shader code*")
                 lines.append("")
     else:
         lines.append("No evidence frames available.")
