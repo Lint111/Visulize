@@ -40,6 +40,7 @@ class TaskType(StrEnum):
     DISTILL_CHUNK = "distill_chunk"
     EXTRACT_CODE_BLOCKS = "extract_code_blocks"
     EXTRACT_EQUATIONS = "extract_equations"
+    DERIVE_SHADER_MATH = "derive_shader_math"
 
 
 class TaskStatus(StrEnum):
