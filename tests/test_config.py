@@ -80,7 +80,7 @@ class TestResolveOptions:
         )
         assert opts["chunk_seconds"] == 120  # preset (no explicit override)
         assert opts["max_frames"] == 25  # explicit wins over preset+env
-        assert opts["whisper_model"] == DEFAULTS["whisper_model"]  # default
+        assert opts["whisper_model"] == "medium"  # preset overrides default
 
     def test_extra_options_pass_through(self):
         opts = resolve_options(options={"streaming": True, "scene_threshold": 27.0})
