@@ -423,6 +423,101 @@ class Storage:
                 result.append(d)
         return result
 
+    # --- Synthesis ---
+
+    @property
+    def synthesis_dir(self) -> Path:
+        d = self.data_dir / "synthesis"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _synthesis_topic_dir(self, slug: str) -> Path:
+        d = self.synthesis_dir / slug
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_synthesis_meta(self, slug: str, meta: dict) -> None:
+        topic_dir = self._synthesis_topic_dir(slug)
+        self._atomic_write(topic_dir / "meta.json", json.dumps(meta, indent=2))
+
+    def load_synthesis_meta(self, slug: str) -> dict | None:
+        path = self.synthesis_dir / slug / "meta.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, FileNotFoundError) as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            return None
+
+    def save_synthesis_doc(self, slug: str, content: str) -> None:
+        topic_dir = self._synthesis_topic_dir(slug)
+        self._atomic_write(topic_dir / "synthesis.md", content)
+
+    def load_synthesis_doc(self, slug: str) -> str | None:
+        path = self.synthesis_dir / slug / "synthesis.md"
+        if not path.exists():
+            return None
+        try:
+            return path.read_text()
+        except FileNotFoundError:
+            return None
+
+    def append_synthesis_feedback(self, slug: str, feedback: dict) -> None:
+        topic_dir = self._synthesis_topic_dir(slug)
+        path = topic_dir / "feedback.jsonl"
+        with open(path, "a") as f:
+            f.write(json.dumps(feedback) + "\n")
+
+    def load_synthesis_feedback(
+        self, slug: str, *, unprocessed_only: bool = False
+    ) -> list[dict]:
+        path = self.synthesis_dir / slug / "feedback.jsonl"
+        if not path.exists():
+            return []
+        entries = []
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if unprocessed_only and entry.get("processed", False):
+                continue
+            entries.append(entry)
+        return entries
+
+    def mark_synthesis_feedback_processed(self, slug: str) -> None:
+        entries = self.load_synthesis_feedback(slug)
+        if not entries:
+            return
+        topic_dir = self._synthesis_topic_dir(slug)
+        path = topic_dir / "feedback.jsonl"
+        lines = []
+        for entry in entries:
+            entry["processed"] = True
+            lines.append(json.dumps(entry))
+        self._atomic_write(path, "\n".join(lines) + "\n")
+
+    def list_synthesis_topics(self) -> list[dict]:
+        synth_dir = self.data_dir / "synthesis"
+        if not synth_dir.is_dir():
+            return []
+        topics = []
+        for d in sorted(synth_dir.iterdir()):
+            if not d.is_dir():
+                continue
+            meta_path = d / "meta.json"
+            if not meta_path.exists():
+                continue
+            try:
+                topics.append(json.loads(meta_path.read_text()))
+            except (json.JSONDecodeError, FileNotFoundError) as exc:
+                logger.warning("Skipping corrupt synthesis meta %s: %s", meta_path, exc)
+        return topics
+
     # --- Frame Variants ---
 
     def _variant_manifest_path(self, job_id: str, section_index: int) -> Path:
