@@ -60,6 +60,12 @@ class WorkQueue:
         if schema is not None:
             context = {**context, "result_schema": schema}
 
+        # Read max_retries from job options if available
+        max_retries = 2
+        job = self._storage.load_job(job_id)
+        if job is not None:
+            max_retries = job.options.get("max_retries", 2)
+
         task = Task.create(
             job_id=job_id,
             task_type=task_type,
@@ -67,6 +73,7 @@ class WorkQueue:
             section_index=section_index,
             depends_on=depends_on,
             agent_model=agent_model,
+            max_retries=max_retries,
         )
         tasks = self._storage.load_tasks(job_id)
         tasks.append(task)
@@ -242,12 +249,17 @@ class WorkQueue:
             self._ensure_cascade(job_id, task)
         return completed
 
-    def fail(self, task_id: str, job_id: str, reason: str) -> Task:
+    def fail(self, task_id: str, job_id: str, reason: str, *, permanent: bool = False) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
             if t.id == task_id:
-                t.fail(reason=reason)
+                t.fail(reason=reason, permanent=permanent)
                 self._storage.save_tasks(job_id, tasks)
+                if t.status == TaskStatus.PENDING:
+                    logger.info(
+                        "Task %s retried (%d/%d)",
+                        task_id, t.retry_count, t.max_retries,
+                    )
                 return t
         raise ValueError(f"Task {task_id} not found")
 
@@ -262,6 +274,7 @@ class WorkQueue:
         task.completed_at = None
         task.claimed_at = None
         task.error = None
+        task.retry_count = 0
         self._storage.save_tasks(job_id, tasks)
         return task
 

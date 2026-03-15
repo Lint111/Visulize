@@ -18,38 +18,46 @@ Video URL ──► Download ──► Transcribe ──► Scene detect ──�
                               Per-section tasks
                               (analyze frames + summarize transcript)
                                     │
+                              ┌─────┼──────────────────────┐
+                              ▼     ▼                      ▼
+                        Node graphs  Code blocks     Equations
+                        (mermaid)    (language-aware) (LaTeX)
+                                    │
                                     ▼
                               Annotate sections
                                     │
-                                    ▼
-                              Consolidate topics
-                                    │
-                                    ▼
-                              Compile summary
-                                    │
-                                    ▼
-                              Extract knowledge (skill + abstract)
-                                    │
-                                    ▼
-                              Extract operations (domain + abstract)
-                                    │
-                                    ▼
-                              Compile documents ──► Export artifacts
+                              ┌─────┼─────────┐
+                              ▼     ▼         ▼
+                        Variants  Section ops  Consolidate topics
+                                    │         │
+                                    ▼         ▼
+                              Consolidate   Compile summary
+                              operations        │
+                                    │         Extract knowledge
+                                    └────┬────┘
+                                         ▼
+                                   Compile documents ──► Export artifacts
 ```
 
 The server manages the work queue. An AI agent (Claude, GPT, etc.) connects via MCP, polls for tasks, claims them, processes them, and submits results. The scheduler automatically spawns downstream tasks as dependencies complete.
 
 ## Install
 
-Requires Python 3.11+, FFmpeg, and a CUDA GPU (optional, for faster Whisper transcription).
-
 ```bash
-git clone https://github.com/Lint111/Visulize.git
-cd Visulize
-uv sync           # or: pip install -e ".[dev]"
+pip install visulize
 ```
 
-## Usage
+Or from source:
+
+```bash
+git clone https://github.com/liory/Visulize.git
+cd Visulize
+pip install -e ".[dev]"    # or: uv sync
+```
+
+Requires Python 3.11+, FFmpeg (system dependency), and optionally a CUDA GPU for faster Whisper transcription.
+
+## Quick Start
 
 ### As an MCP server (primary use case)
 
@@ -73,65 +81,120 @@ Add to your Claude Code MCP config (`~/.claude/settings.json`):
 Then from Claude Code:
 
 ```
-submit_video("https://youtube.com/watch?v=...")   # starts background processing
-get_job_status("job_id")                           # check progress
-poll_and_claim("job_id", limit=5)                  # get and claim available tasks
-submit_result("task_id", "job_id", {...})           # submit completed work
-export_artifacts("job_id")                          # generate final documents
+submit_video("https://youtube.com/watch?v=...", preset="detailed")
+get_job_status("job_id")                    # check progress
+poll_and_claim("job_id", limit=5)           # get and claim available tasks
+submit_result("task_id", "job_id", {...})    # submit completed work
+export_artifacts("job_id")                   # generate final documents
 ```
 
 ### Run tests
 
 ```bash
-uv run pytest tests/ -v
+pytest tests/ -x -q
 ```
 
-## MCP Tools (26)
+## MCP Tools (28)
 
 | Tool | Description |
 |------|-------------|
+| **Pipeline** | |
 | `submit_video` | Start background video processing (YouTube URL or local file) |
 | `get_job_status` | Check processing progress and task counts |
 | `list_jobs` | List all tracked jobs with status |
+| `cancel_job` | Cancel a running pipeline |
+| `server_health` | Check server uptime and active pipelines |
+| `resume_pipeline` | Resume a failed pipeline from the last completed stage |
+| **Task Management** | |
 | `poll_work` | Get pending tasks with satisfied dependencies |
 | `claim_task` | Claim a single task for processing |
 | `batch_claim_tasks` | Claim multiple tasks atomically |
-| `poll_and_claim` | Poll + claim in one atomic call |
+| `poll_and_claim` | Poll + claim in one atomic call (recommended) |
 | `submit_result` | Submit completed work, triggers downstream tasks |
 | `batch_submit` | Submit multiple results at once |
-| `batch_submit_from_file` | Submit multiple results from a JSON file in the data directory |
+| `batch_submit_from_file` | Submit results from a local JSON file |
 | `unclaim_task` | Release a claimed task back to pending |
-| `batch_unclaim_tasks` | Release multiple claimed tasks back to pending |
+| `batch_unclaim_tasks` | Release multiple claimed tasks |
 | `release_task` | Release with option to permanently fail |
-| `revert_task` | Revert a completed task to pending, clearing its result |
-| `fail_task` | Mark a task as permanently failed |
+| `fail_task` | Report a task failure (auto-retries if retries remain) |
+| `revert_task` | Reset a completed/failed task to pending |
 | `get_task` | Get full task details by ID |
 | `search_tasks` | Search/filter tasks by type, status, section |
-| `get_manifest` | Get video metadata and section breakdown |
+| **Visual** | |
 | `annotate_frame` | Draw visual annotations on a keyframe |
-| `crop_frame` | Crop a rectangular region from a frame |
-| `grid_split_frame` | Split a frame into a grid of tiles |
-| `composite_frame` | Apply a chain of visual operations to a frame |
+| `crop_frame` | Crop a region from a frame |
+| `grid_split_frame` | Split a frame into tiles |
+| `composite_frame` | Chain visual operations on a frame |
 | `run_ocr` | Extract text from a frame image |
+| **Export** | |
+| `get_manifest` | Get video metadata and section breakdown |
 | `export_artifacts` | Compile final knowledge/skill/operations documents |
-| `cancel_job` | Cancel a running pipeline and kill child processes |
-| `server_health` | Check server health: active pipelines and uptime |
+| **Maintenance** | |
+| `delete_job` | Delete a job and all its data |
+| `cleanup_jobs` | Auto-delete old ERROR jobs |
 
 ## Task Pipeline
 
-The scheduler manages a 10-stage cascading pipeline:
+The scheduler manages a 20-type cascading pipeline:
 
 1. **refine_scenes** -- Split rough video chunks into logical sub-sections
 2. **analyze_frames** -- Visual analysis of keyframes per section
 3. **summarize_transcript** -- Concise transcript summaries per section
-4. **annotate_section** -- Combine visual + transcript analysis (requires #2 + #3)
-5. **consolidate_topics** -- Merge duplicate topics across sections (requires all #4)
-6. **compile_summary** -- Synthesize all annotations into overview (requires #5)
-7. **extract_knowledge** -- Extract skill tree + abstract principles (requires #6)
-8. **extract_operations** -- Extract atomic operations with abstract layer (requires #7)
-9. **compile_documents** -- Generate final export documents (requires #8)
+4. **analyze_node_graph** -- Generate mermaid diagrams from node graph frames
+5. **extract_code_blocks** -- Extract source code from code-containing frames
+6. **extract_equations** -- Extract LaTeX equations from math-containing frames
+7. **annotate_section** -- Combine visual + transcript analysis (requires #2 + #3)
+8. **generate_variants** -- Suggest frame variant compositions
+9. **extract_section_operations** -- Extract per-section atomic operations
+10. **consolidate_topics** -- Merge duplicate topics across sections (requires all #7)
+11. **distill_chunk** -- Summarize groups of ~10 sections (pyramid mode for long videos)
+12. **compile_summary** -- Synthesize all annotations into overview
+13. **extract_knowledge** -- Extract skill tree + abstract principles
+14. **consolidate_operations** -- Merge per-section operations into unified catalog
+15. **compile_documents** -- Generate final export documents
 
-Each stage auto-spawns the next when its dependencies complete.
+Each stage auto-spawns the next when its dependencies complete. Failed tasks auto-retry up to `max_retries` times (default 2).
+
+## Configuration
+
+### Presets
+
+| Preset | Chunk Size | Frames | Whisper Model | Scene Threshold |
+|--------|-----------|--------|---------------|----------------|
+| `fast` | 900s | 5 | tiny | 35.0 |
+| `default` | 240s | 10 | base | 27.0 |
+| `detailed` | 240s | 12 | small | 24.0 |
+| `ultra` | 120s | 15 | medium | 20.0 |
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VISULIZE_DATA_DIR` | `./data` | Job data storage directory |
+| `VISULIZE_MAX_WORKERS` | `8` | Pipeline thread pool size |
+| `VISULIZE_WHISPER_MODEL` | `base` | Whisper model size |
+| `VISULIZE_MAX_FRAMES` | `10` | Keyframes per section |
+| `VISULIZE_CHUNK_SECONDS` | `240` | Section chunk duration |
+| `VISULIZE_FRAME_QUALITY` | `85` | JPEG quality (1-100) |
+| `VISULIZE_SCENE_THRESHOLD` | `27.0` | Scene detection sensitivity |
+| `VISULIZE_EXPORT_FORMAT` | `full` | Export format (full/compact/json) |
+| `VISULIZE_MAX_RETRIES` | `2` | Task retry attempts |
+| `VISULIZE_STRICT_VALIDATION` | `false` | Reject invalid results |
+
+### Per-Job Options
+
+Pass via `submit_video(url, options={...})`:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `whisper_model` | `base` | Whisper model size (tiny/base/small/medium/large) |
+| `max_frames` | `10` | Max keyframes per section |
+| `chunk_seconds` | `240` | Target section duration |
+| `frame_quality` | `85` | JPEG quality for extracted frames |
+| `scene_threshold` | `27.0` | Scene detection sensitivity |
+| `max_retries` | `2` | Auto-retry attempts for failed tasks |
+| `strict_validation` | `false` | Reject results with missing required fields |
+| `export_format` | `full` | Output format: "full", "compact", "json" |
 
 ## Output Format
 
@@ -163,7 +226,7 @@ Each operation carries both a tool-specific description and an abstract, cross-t
   "sequences": [
     {
       "name": "Anime Grass Shader Construction",
-      "steps": ["op_015", "op_016", "op_018", "..."],
+      "steps": [{"op": "op_015", "bindings": {"type": "noise"}}],
       "abstract": {
         "name": "Stylized Color Gradient Material with Fake Depth",
         "workflow_pattern": "graph_construction"
@@ -175,49 +238,36 @@ Each operation carries both a tool-specific description and an abstract, cross-t
 
 This enables knowledge transfer: a Blender tutorial's operations can inform equivalent workflows in Houdini, Unreal, Substance, or any other tool with similar capabilities.
 
-## Configuration
-
-| Environment Variable | Default | Description |
-|---------------------|---------|-------------|
-| `VISULIZE_DATA_DIR` | `./data` | Directory for job data storage |
-| `VISULIZE_MAX_WORKERS` | `8` | Max concurrent background pipeline threads |
-
-Pipeline options (per-job, passed to `submit_video`):
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `whisper_model` | `base` | Whisper model size (base/small/medium/large) |
-| `scene_threshold` | `27.0` | Scene detection sensitivity |
-| `max_frames` | `10` | Max keyframes per section |
-| `chunk_seconds` | `240` | Chunk duration for progressive download (seconds) |
-| `preset` | — | Named quality preset: `fast`, `default`, `detailed`, `ultra` |
-
 ## Architecture
 
 ```
 src/visulize/
-  server.py              # 18 MCP tools, thread pool, per-job locking
+  server.py              # 28 MCP tools, thread pool, per-job locking
   storage.py             # Flat-file JSON with atomic writes
+  config.py              # Presets, env vars, option resolution
   topic_index.py         # Heuristic technique deduplication
+  operation_index.py     # Per-section operation accumulation
+  process_registry.py    # Pipeline future + child process tracking
   work/
-    models.py            # Job, Task, Section dataclasses
+    models.py            # Job, Task, Section dataclasses (with retry logic)
     queue.py             # Task CRUD, state transitions, batch ops
     scheduler.py         # Dependency graph, cascading task spawning
+    orchestrator.py      # Validation + normalization wrapper
     schemas.py           # Result schemas with LLM prompts per task type
   pipeline/
-    runner.py            # Download/transcribe/segment orchestration
+    runner.py            # Progressive two-phase pipeline + resume
     acquire.py           # yt-dlp download, faster-whisper transcription
     segment.py           # Scene detection, section merging
     extract.py           # FFmpeg keyframe extraction, deduplication
     ocr.py               # EasyOCR text extraction
     annotate.py          # Frame annotation rendering
+    frame_ops.py         # Crop, grid split, composite operations
   export/
-    documents.py         # knowledge.md + skill.md compilation
+    documents.py         # knowledge.md + skill.md + compact/json export
     operations.py        # operations.json compilation
-    summary.py           # Legacy summary export
-    instructions.py      # Legacy instructions export
-    skill.py             # Legacy skill export
 ```
+
+See [docs/architecture.md](docs/architecture.md) for detailed diagrams and the [docs/orchestrator-guide.md](docs/orchestrator-guide.md) for worker dispatch patterns.
 
 ## Dependencies
 

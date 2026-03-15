@@ -2013,6 +2013,10 @@ def test_parameter_table_filters_generic_ui_state():
                     "values": {"workspace": "visible", "tabs": "enabled"},
                 },
                 {
+                    "name": "Details Panel",
+                    "values": {"Filtered": "false (unchecked)", "Live Preview": "enabled (highlighted)"},
+                },
+                {
                     "name": "Viewport",
                     "values": {"drag_mode": "Select Box", "shading": "Solid"},
                 },
@@ -2030,6 +2034,9 @@ def test_parameter_table_filters_generic_ui_state():
     assert "enabled" not in joined
     assert "drag_mode" not in joined
     assert "Select Box" not in joined
+    # Generic values with parenthetical qualifiers filtered
+    assert "false (unchecked)" not in joined
+    assert "enabled (highlighted)" not in joined
     # Non-generic viewport param kept
     assert "shading" in joined
 
@@ -2094,7 +2101,13 @@ def test_quick_reference_card_rendered(tmp_path):
             "variant_path": "/nonexistent/variant_0b.png",
             "description": "Another sculpt setting",
             "ui_elements": [
-                {"name": "Sculpt Brush", "values": {"radius": "50px"}},
+                # Node metadata params and engine stats should be excluded from Quick Reference
+                {"name": "Sculpt Brush", "values": {
+                    "radius": "50px",
+                    "description": "Generates wobble", "inputs": "A, B", "output": "UV coordinates",
+                    "Texture samplers": "2/16", "Base pass vertex shader": "36 instructions",
+                    "Sort Priority": "0", "Parameter Name": "Intensity",
+                }},
             ],
         },
     ]
@@ -2121,6 +2134,16 @@ def test_quick_reference_card_rendered(tmp_path):
     qr_section = text[qr_start:next_heading] if next_heading != -1 else text[qr_start:]
     assert "radius" in qr_section
     assert "50px" in qr_section
+    # Node metadata params excluded from Quick Reference
+    assert "Generates wobble" not in qr_section
+    assert "| description |" not in qr_section
+    assert "| inputs |" not in qr_section
+    assert "| output |" not in qr_section
+    # Engine stats excluded from Quick Reference
+    assert "Texture samplers" not in qr_section
+    assert "vertex shader" not in qr_section
+    assert "Sort Priority" not in qr_section
+    assert "Parameter Name" not in qr_section
     # Quick Reference appears after Overview
     overview_start = text.index("## Overview")
     assert qr_start > overview_start

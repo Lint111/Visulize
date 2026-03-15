@@ -159,6 +159,8 @@ class Task:
     completed_at: str | None = None
     error: str | None = None
     agent_model: str | None = None
+    retry_count: int = 0
+    max_retries: int = 2
 
     @property
     def duration_seconds(self) -> float | None:
@@ -181,6 +183,7 @@ class Task:
         section_index: int | None = None,
         depends_on: list[str] | None = None,
         agent_model: str | None = None,
+        max_retries: int = 2,
     ) -> Task:
         return cls(
             id=uuid.uuid4().hex[:12],
@@ -191,6 +194,7 @@ class Task:
             depends_on=depends_on or [],
             context=context,
             agent_model=agent_model,
+            max_retries=max_retries,
         )
 
     def claim(self, agent_model: str | None = None) -> None:
@@ -204,9 +208,15 @@ class Task:
         self.result = result
         self.completed_at = _now_iso()
 
-    def fail(self, reason: str) -> None:
-        self.status = TaskStatus.FAILED
-        self.error = reason
+    def fail(self, reason: str, *, permanent: bool = False) -> None:
+        if not permanent and self.retry_count < self.max_retries:
+            self.retry_count += 1
+            self.status = TaskStatus.PENDING
+            self.error = None
+            self.claimed_at = None
+        else:
+            self.status = TaskStatus.FAILED
+            self.error = reason
 
     def to_dict(self) -> dict:
         return {
@@ -222,6 +232,8 @@ class Task:
             "completed_at": self.completed_at,
             "error": self.error,
             "agent_model": self.agent_model,
+            "retry_count": self.retry_count,
+            "max_retries": self.max_retries,
         }
 
     @classmethod
@@ -249,4 +261,6 @@ class Task:
             completed_at=d.get("completed_at"),
             error=d.get("error"),
             agent_model=d.get("agent_model"),
+            retry_count=d.get("retry_count", 0),
+            max_retries=d.get("max_retries", 2),
         )

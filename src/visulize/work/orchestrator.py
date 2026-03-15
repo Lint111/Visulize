@@ -14,7 +14,7 @@ from visulize.storage import Storage
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
 from visulize.work.models import Task
-from visulize.work.schemas import validate_result, normalize_result
+from visulize.work.schemas import validate_result, validate_result_strict, normalize_result
 
 
 class TaskOrchestrator:
@@ -66,7 +66,15 @@ class TaskOrchestrator:
         if validate:
             task_obj = self._queue.get_task(task_id, job_id)
             if task_obj is not None:
-                validation_warnings = validate_result(task_obj.type, result)
+                warnings, errors = validate_result_strict(task_obj.type, result)
+                validation_warnings = errors + warnings
+
+                # Strict validation: reject results with missing required fields
+                job = self._storage.load_job(job_id)
+                if job is not None and job.options.get("strict_validation") and errors:
+                    raise ValueError(
+                        f"Strict validation failed: {'; '.join(errors)}"
+                    )
 
         # Snapshot task IDs before submit to detect spawned tasks
         tasks_before = {t.id for t in self._storage.load_tasks(job_id)}

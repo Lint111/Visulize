@@ -404,15 +404,77 @@ _GENERIC_PARAM_PATTERNS = frozenset({
     "panel_visible", "section_visible",
 })
 
+# Node-graph metadata param names that are not user-tunable settings.
+_NODE_METADATA_PARAMS = frozenset({
+    "description", "inputs", "input", "output", "outputs",
+    "type", "value", "default value", "connected_input",
+    "group", "sort priority", "parameter name",
+    "annotation", "purpose", "const a", "const b", "const alpha",
+    "phys material", "custom", "texcoords", "b_default",
+    "preview", "desc", "priority", "index",
+})
+
+# Prefixes in param names that indicate node connections, not user settings.
+_QR_CONNECTION_PREFIXES = ("output_", "input_", "connected_", "uvs_")
+
+# Patterns in Quick Reference param names that indicate engine stats, not user settings.
+_QR_STAT_PATTERNS = frozenset({
+    "texture samplers", "texture_samplers", "texture lookups",
+    "texture_lookups", "vertex shader", "pixel shader",
+    "instructions", "interpolators", "scene texture",
+    "slider min", "slider max",
+})
+
 
 def _is_domain_relevant(param: str, val: str) -> bool:
     """Return True if a parameter/value pair is domain-relevant (not generic UI state)."""
-    if str(val).strip().lower() in _GENERIC_VALUES:
+    # Check the first word of the value — catches "false (unchecked)", "enabled (highlighted)", etc.
+    val_core = str(val).strip().lower().split()[0].rstrip(".,;:)") if str(val).strip() else ""
+    if val_core in _GENERIC_VALUES:
         return False
     param_lower = param.lower()
     for pattern in _GENERIC_PARAM_PATTERNS:
         if pattern in param_lower:
             return False
+    return True
+
+
+_QR_NUMERIC_RE = re.compile(
+    r"^-?[\d]+(?:\.[\d]+)?(?:\s*%|\s*px|\s*m|\s*mm|\s*cm|\s*°)?$"
+)
+
+
+def _is_quick_ref_param(param: str, val: str) -> bool:
+    """Return True if a param/value pair is suitable for the Quick Reference card.
+
+    Accepts numeric settings (0.048, 106%, 15.0), named tool modes, and
+    specific color values. Rejects node metadata, engine stats, and
+    generic descriptive text.
+    """
+    param_lower = param.lower().strip()
+    if param_lower in _NODE_METADATA_PARAMS:
+        return False
+    if any(p in param_lower for p in _QR_STAT_PATTERNS):
+        return False
+    if any(param_lower.startswith(p) for p in _QR_CONNECTION_PREFIXES):
+        return False
+    # Reject None/empty values
+    if val.lower() in ("none", "n/a", "", "(empty)"):
+        return False
+    # Accept numeric values (the most common case for real settings)
+    if _QR_NUMERIC_RE.match(val):
+        return True
+    # Accept percentages with extra text like "106% opacity"
+    if re.match(r"^[\d]+(?:\.[\d]+)?\s*%", val):
+        return True
+    # Reject values that are too long (likely descriptions, not settings)
+    if len(val) > 40:
+        return False
+    # Reject values containing common stat/metadata words
+    val_lower = val.lower()
+    if any(w in val_lower for w in ("instructions", "samplers", "lookups", "interpolators")):
+        return False
+    # Accept remaining short values (blend modes, tool names, etc.)
     return True
 
 
@@ -431,7 +493,9 @@ def _render_quick_reference(
         lines.append(f"**Software:** {', '.join(software)}")
         lines.append("")
 
-    # Collect all parameter name/value pairs from high-importance variants
+    # Collect all parameter name/value pairs from high-importance variants.
+    # Only include values that look like actual settings (numbers, percentages,
+    # named modes) — not engine stats, node metadata, or empty values.
     param_freq: dict[str, list[str]] = {}  # param_name -> [values]
     for section in sections:
         for vf in section.get("variant_findings", []):
@@ -440,8 +504,13 @@ def _render_quick_reference(
                 continue
             for ue in vf.get("ui_elements", []):
                 for param, val in ue.get("values", {}).items():
-                    if _is_domain_relevant(param, str(val)):
-                        param_freq.setdefault(param, []).append(str(val))
+                    val_str = str(val).strip()
+                    if not val_str:
+                        continue
+                    if not _is_quick_ref_param(param, val_str):
+                        continue
+                    if _is_domain_relevant(param, val_str):
+                        param_freq.setdefault(param, []).append(val_str)
 
     if not param_freq and not software:
         return []  # Nothing to show
@@ -1991,3 +2060,170 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     output_path = output_dir / "skill.md"
     output_path.write_text("\n".join(lines))
     return output_path
+
+
+# ---------------------------------------------------------------------------
+# Compact and JSON export formats
+# ---------------------------------------------------------------------------
+
+
+def compile_compact_doc(result: dict) -> str:
+    """Generate a compact version of knowledge.md.
+
+    Includes section titles and key techniques only.  Skips variant analysis,
+    frame descriptions, and detailed annotations.  Keeps the core knowledge
+    structure (principles, patterns, optimization strategies).
+    """
+    video_meta = result.get("video_meta", {})
+    summary_raw = result.get("summary", {})
+    abstract_raw = result.get("abstract", {})
+    sections = result.get("sections", [])
+
+    title = video_meta.get("title", "Knowledge Document (Compact)")
+    compiled_summary = _normalize_compiled_summary(summary_raw)
+    abstract = _normalize_abstract(abstract_raw)
+
+    lines: list[str] = []
+
+    lines.append(f"# {title}")
+    lines.append("")
+
+    if compiled_summary:
+        lines.append(compiled_summary)
+        lines.append("")
+
+    # Core principles
+    principles = abstract.get("core_principles", [])
+    if principles:
+        lines.append("## Core Principles")
+        lines.append("")
+        for p in principles:
+            name = p.get("name", "Unnamed")
+            desc = p.get("description", "")
+            lines.append(f"- **{name}**: {desc}")
+        lines.append("")
+
+    # Design patterns
+    patterns = abstract.get("design_patterns", [])
+    if patterns:
+        lines.append("## Design Patterns")
+        lines.append("")
+        for dp in patterns:
+            name = dp.get("name", "Unnamed")
+            desc = dp.get("description", "")
+            lines.append(f"- **{name}**: {desc}")
+        lines.append("")
+
+    # Optimization strategies
+    opt_strategies = abstract.get("optimization_strategies", [])
+    if opt_strategies:
+        lines.append("## Optimization Strategies")
+        lines.append("")
+        for opt in opt_strategies:
+            name = opt.get("name", "Unnamed")
+            desc = opt.get("description", "")
+            lines.append(f"- **{name}**: {desc}")
+        lines.append("")
+
+    # Sections — title and key techniques only
+    if sections:
+        lines.append("## Sections")
+        lines.append("")
+        for section in sections:
+            sec_title = _section_title(section)
+            ts = _timestamp_label(section)
+            heading = sec_title
+            if ts:
+                heading += f" ({ts})"
+            techniques = _merge_techniques(section)
+            lines.append(f"### {heading}")
+            lines.append("")
+            if techniques:
+                for t in techniques:
+                    lines.append(f"- {t}")
+                lines.append("")
+
+    return "\n".join(lines)
+
+
+def compile_json_export(result: dict) -> dict:
+    """Return a structured JSON-serializable dict from the COMPILE_DOCUMENTS result.
+
+    Extracts all sections, techniques, and operations into a clean dict
+    suitable for programmatic consumption.
+    """
+    video_meta = result.get("video_meta", {})
+    summary_raw = result.get("summary", {})
+    abstract_raw = result.get("abstract", {})
+    skill_raw = result.get("skill", {})
+    sections = result.get("sections", [])
+
+    compiled_summary = _normalize_compiled_summary(summary_raw)
+    abstract = _normalize_abstract(abstract_raw)
+    skill = _normalize_skill(skill_raw)
+
+    section_entries = []
+    for section in sections:
+        sec_title = _section_title(section)
+        techniques = _merge_techniques(section)
+        summary_text = _get_summary_text(section)
+        ts = _normalize_timestamp_range(
+            _unwrap_summary(section).get("timestamp_range")
+        )
+        if not ts:
+            ts = _normalize_timestamp_range(section.get("timestamp_range"))
+        entry: dict = {
+            "section_index": section.get("section_index", 0),
+            "title": sec_title,
+            "techniques": techniques,
+            "summary": summary_text,
+        }
+        if ts:
+            entry["timestamp_range"] = ts
+        section_entries.append(entry)
+
+    export: dict = {
+        "title": video_meta.get("title", ""),
+        "url": video_meta.get("url", ""),
+        "duration": video_meta.get("duration"),
+        "summary": compiled_summary,
+        "core_principles": abstract.get("core_principles", []),
+        "design_patterns": abstract.get("design_patterns", []),
+        "optimization_strategies": abstract.get("optimization_strategies", []),
+        "skill": {
+            "name": skill.get("skill_name", ""),
+            "category": skill.get("skill_category", ""),
+            "difficulty": skill.get("difficulty", ""),
+        } if skill else {},
+        "sections": section_entries,
+    }
+
+    # Include operations if present
+    operations = result.get("operations")
+    if operations:
+        export["operations"] = operations
+
+    return export
+
+
+def compile_documents(result: dict, export_format: str = "full") -> dict:
+    """Compile export documents in the requested format.
+
+    Args:
+        result: The COMPILE_DOCUMENTS task result (context dict with
+                video_meta, summary, abstract, skill, sections, etc.)
+        export_format: ``"full"`` (default), ``"compact"``, or ``"json"``
+
+    Returns:
+        dict with keys like ``"knowledge_md"``, ``"skill_md"``, ``"structured_data"``
+        depending on the format.
+    """
+    if export_format == "compact":
+        return {"knowledge_md": compile_compact_doc(result)}
+    elif export_format == "json":
+        return {"structured_data": compile_json_export(result)}
+    else:  # "full"
+        return {
+            "knowledge_md": compile_knowledge_doc(result, Path(".")),
+            "skill_md": compile_skill_doc(result, Path(".")),
+        }

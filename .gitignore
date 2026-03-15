@@ -7,3 +7,8 @@ build/
 data/
 .pytest_cache/
 .worktrees/
+coverage.xml
+htmlcov/
+# Test artifacts that may be created in root
+/knowledge.md
+/skill.md

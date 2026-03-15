@@ -60,7 +60,7 @@ class TestWorkQueue:
 
     def test_fail_task(self, tmp_path):
         store = Storage(data_dir=tmp_path / "data")
-        job = Job.create(source="test.mp4")
+        job = Job.create(source="test.mp4", options={"max_retries": 0})
         store.save_job(job)
         queue = WorkQueue(store)
         t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
@@ -308,6 +308,112 @@ class TestWorkQueue:
 
         # The wired scheduler should be the one used (not a lazy-created one)
         assert queue._scheduler is scheduler
+
+    def test_fail_with_retry(self, tmp_path):
+        """Task retries on fail until max_retries exhausted."""
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id)
+
+        # First fail — retry 1/2
+        failed = queue.fail(t.id, job.id, reason="crash 1")
+        assert failed.status == TaskStatus.PENDING
+        assert failed.retry_count == 1
+
+        # Second fail — retry 2/2
+        queue.claim(t.id, job.id)
+        failed = queue.fail(t.id, job.id, reason="crash 2")
+        assert failed.status == TaskStatus.PENDING
+        assert failed.retry_count == 2
+
+        # Third fail — exhausted
+        queue.claim(t.id, job.id)
+        failed = queue.fail(t.id, job.id, reason="crash 3")
+        assert failed.status == TaskStatus.FAILED
+        assert failed.error == "crash 3"
+
+    def test_fail_retry_reads_job_max_retries(self, tmp_path):
+        """Task inherits max_retries from job options."""
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options={"max_retries": 1})
+        store.save_job(job)
+        queue = WorkQueue(store)
+
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        assert t.max_retries == 1
+
+        queue.claim(t.id, job.id)
+        failed = queue.fail(t.id, job.id, reason="crash 1")
+        assert failed.status == TaskStatus.PENDING
+        assert failed.retry_count == 1
+
+        queue.claim(t.id, job.id)
+        failed = queue.fail(t.id, job.id, reason="crash 2")
+        assert failed.status == TaskStatus.FAILED
+        assert failed.error == "crash 2"
+
+    def test_revert_resets_retry_count(self, tmp_path):
+        """Reverting a task resets retry_count to 0."""
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+
+        t = queue.create_task(job.id, TaskType.ANALYZE_FRAMES, context={})
+        queue.claim(t.id, job.id)
+
+        # Fail once (retries)
+        failed = queue.fail(t.id, job.id, reason="crash")
+        assert failed.retry_count == 1
+
+        # Revert should reset retry_count
+        reverted = queue.revert_task(t.id, job.id)
+        assert reverted.retry_count == 0
+        assert reverted.status == TaskStatus.PENDING
+
+    def test_strict_validation_rejects_missing_fields(self, tmp_path):
+        """Orchestrator with strict_validation=True raises on missing required fields."""
+        import pytest
+        from visulize.work.orchestrator import TaskOrchestrator
+
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options={"strict_validation": True})
+        store.save_job(job)
+        orchestrator = TaskOrchestrator.from_storage(store)
+
+        # Create a task with a known schema (ANALYZE_FRAMES requires "analysis")
+        t = orchestrator._queue.create_task(
+            job.id, TaskType.ANALYZE_FRAMES, context={}, section_index=0,
+        )
+        orchestrator._queue.claim(t.id, job.id)
+
+        # Submit result missing the required "analysis" key
+        with pytest.raises(ValueError, match="Strict validation failed"):
+            orchestrator.submit_result(t.id, job.id, result={"wrong_key": "data"})
+
+    def test_strict_validation_allows_valid_result(self, tmp_path):
+        """Orchestrator with strict_validation=True passes when all required fields present."""
+        from visulize.work.orchestrator import TaskOrchestrator
+
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options={"strict_validation": True})
+        store.save_job(job)
+        orchestrator = TaskOrchestrator.from_storage(store)
+
+        t = orchestrator._queue.create_task(
+            job.id, TaskType.COMPILE_SUMMARY, context={}, section_index=0,
+        )
+        orchestrator._queue.claim(t.id, job.id)
+
+        # Submit with the required "compiled_summary" key
+        result = orchestrator.submit_result(
+            t.id, job.id, result={"compiled_summary": "A good summary."},
+        )
+        assert result["status"] == "completed"
 
     def test_export_includes_pipeline_timing(self, tmp_path):
         """Verify export_artifacts writes pipeline_timing to manifest."""

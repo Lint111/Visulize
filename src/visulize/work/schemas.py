@@ -833,26 +833,40 @@ def get_schema(task_type: str) -> dict | None:
     return RESULT_SCHEMAS.get(task_type)
 
 
-def validate_result(task_type, result: dict) -> list[str]:
-    """Validate a result dict against its schema. Returns list of error/warning strings."""
+def validate_result_strict(task_type, result: dict) -> tuple[list[str], list[str]]:
+    """Validate a result dict against its schema with strict separation.
+
+    Returns (warnings, errors) where errors are missing required top-level
+    keys and warnings are other issues (empty lists, missing optional fields).
+    """
     schema = RESULT_SCHEMAS.get(task_type)
     if schema is None:
-        return []
+        return [], []
 
-    errors = []
+    warnings: list[str] = []
+    errors: list[str] = []
     required_keys = [k for k in schema if not k.startswith("_")]
 
     if not result:
         errors.append(f"Result is empty — expected keys: {required_keys}")
-        return errors
+        return warnings, errors
 
     for key in required_keys:
         if key not in result:
             errors.append(f"Missing required field '{key}'")
         elif isinstance(schema[key], list) and isinstance(result[key], list) and len(result[key]) == 0:
-            errors.append(f"Field '{key}' is an empty list — expected content")
+            warnings.append(f"Field '{key}' is an empty list — expected content")
 
-    return errors
+    return warnings, errors
+
+
+def validate_result(task_type, result: dict) -> list[str]:
+    """Validate a result dict against its schema. Returns list of error/warning strings.
+
+    For strict validation with separate warnings/errors, use validate_result_strict().
+    """
+    warnings, errors = validate_result_strict(task_type, result)
+    return errors + warnings
 
 
 def _coerce_timestamp_range(raw):

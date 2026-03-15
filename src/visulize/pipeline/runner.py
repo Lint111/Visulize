@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from pathlib import Path
 
 from visulize import __version__
@@ -23,9 +24,15 @@ logger = logging.getLogger("visulize.runner")
 def run_pipeline(job_id: str, storage: Storage) -> None:
     """Run the full acquisition pipeline in the current thread.
 
-    Called from a background thread by the MCP server.
-    Creates tasks for the agent to pick up via poll_work.
+    .. deprecated::
+        Use :func:`run_progressive_pipeline` instead. This function is retained
+        only for backward compatibility with existing tests.
     """
+    warnings.warn(
+        "run_pipeline() is deprecated, use run_progressive_pipeline() instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     set_current_job(job_id)
     job = storage.load_job(job_id)
     if job is None:
@@ -235,18 +242,15 @@ def _build_time_chunks(transcript: dict, chunk_target: float = 240.0) -> list[di
 def run_streaming_pipeline(job_id: str, storage: Storage) -> None:
     """Streaming pipeline -- hierarchical chunking with parallel scene detection.
 
-    Designed for long videos (1h+) where full-file scene detection is too slow.
-
-    Architecture:  2h video -> n x 15m time chunks -> parallel scene detection
-    per chunk -> as each chunk completes, immediately build sections, extract
-    keyframes, and spawn REFINE_SCENES tasks.
-
-    1. Download video
-    2. Transcribe
-    3. Build ~15-minute axiomatic time chunks from transcript boundaries
-    4. Run scene detection on each chunk in parallel (downscaled to 480p)
-    5. As each chunk completes: build sections -> extract keyframes -> spawn tasks
+    .. deprecated::
+        Use :func:`run_progressive_pipeline` instead. This function is retained
+        only for backward compatibility with existing tests.
     """
+    warnings.warn(
+        "run_streaming_pipeline() is deprecated, use run_progressive_pipeline() instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     import threading
 
     set_current_job(job_id)
@@ -468,6 +472,109 @@ def _extract_and_spawn_all(
             "timestamp_range": [chunk_start, chunk_end],
         }
         scheduler.spawn_visual_tasks(job_id, [sec_data])
+
+
+def resume_pipeline(
+    job_id: str,
+    storage: Storage,
+    process_registry=None,
+) -> dict:
+    """Resume a failed pipeline from the last completed stage.
+
+    Inspects which artifacts already exist for *job_id* and restarts the
+    progressive pipeline from the appropriate point.  Only jobs in ERROR
+    state can be resumed.
+
+    Returns a dict describing what was resumed::
+
+        {"resumed_from": "<stage>", "job_id": "...", "new_status": "..."}
+    """
+    job = storage.load_job(job_id)
+    if job is None:
+        raise ValueError(f"Job {job_id} not found")
+    if job.status != JobStatus.ERROR:
+        raise ValueError(f"Job {job_id} is not in ERROR state (status={job.status})")
+
+    # Detect last completed stage by checking existing artifacts
+    transcript = storage.load_transcript(job_id)
+    manifest = storage.load_manifest(job_id)
+
+    # Also check ref_assets for cached transcript (progressive pipeline stores
+    # transcripts there rather than in the job directory).
+    if transcript is None:
+        video_id = extract_video_id(job.source)
+        if video_id is not None:
+            transcript = storage.load_ref_transcript(video_id)
+
+    resumed_from = "unknown"
+
+    if transcript is None:
+        # Need to redo transcription (and everything after)
+        resumed_from = "transcription"
+        job.update_status(JobStatus.TRANSCRIBING)
+        job.error = None
+        storage.save_job(job)
+        # Re-run the full progressive pipeline from scratch
+        set_current_job(job_id)
+        try:
+            _run_progressive_phase1(job_id, storage)
+            _run_progressive_phase2(job_id, storage)
+        except Exception as e:
+            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
+            job = storage.load_job(job_id)
+            job.update_status(JobStatus.ERROR)
+            job.error = str(e)
+            storage.save_job(job)
+
+    elif manifest is None:
+        # Have transcript, need segmentation + everything after
+        resumed_from = "segmentation"
+        job.update_status(JobStatus.SEGMENTING)
+        job.error = None
+        storage.save_job(job)
+        # Phase 1 handles segmentation and spawning text tasks;
+        # since transcript is cached it will skip download+transcribe.
+        set_current_job(job_id)
+        try:
+            _run_progressive_phase1(job_id, storage)
+            _run_progressive_phase2(job_id, storage)
+        except Exception as e:
+            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
+            job = storage.load_job(job_id)
+            job.update_status(JobStatus.ERROR)
+            job.error = str(e)
+            storage.save_job(job)
+
+    elif job.highres_chunks and not all(
+        idx in (job.highres_chunks.get("ready") or [])
+        for idx in range(job.highres_chunks.get("total", 0))
+    ):
+        # Progressive pipeline Phase 2 incomplete — resume chunk downloads
+        resumed_from = "chunk_downloads"
+        job.update_status(JobStatus.DOWNLOADING_CHUNKS)
+        job.error = None
+        storage.save_job(job)
+        set_current_job(job_id)
+        try:
+            _run_progressive_phase2(job_id, storage)
+        except Exception as e:
+            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
+            job = storage.load_job(job_id)
+            job.update_status(JobStatus.ERROR)
+            job.error = str(e)
+            storage.save_job(job)
+
+    else:
+        # All pipeline stages complete, just need to clear error state
+        resumed_from = "task_processing"
+        job.update_status(
+            JobStatus.READY if manifest else JobStatus.PARTIAL_READY,
+        )
+        job.error = None
+        storage.save_job(job)
+
+    job = storage.load_job(job_id)
+    return {"resumed_from": resumed_from, "job_id": job_id, "new_status": str(job.status)}
 
 
 def run_progressive_pipeline(job_id: str, storage: Storage) -> None:

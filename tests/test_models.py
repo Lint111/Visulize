@@ -56,7 +56,7 @@ class TestTask:
         assert task.completed_at is not None
 
     def test_task_fail(self):
-        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={}, max_retries=0)
         task.claim()
         task.fail(reason="OCR crashed")
         assert task.status == TaskStatus.FAILED
@@ -144,6 +144,82 @@ class TestTask:
         }
         task = Task.from_dict(task_dict)
         assert task.status == TaskStatus.PENDING
+
+    def test_task_retry_on_fail(self):
+        """First 2 fail() calls should retry (PENDING), third should FAIL."""
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        assert task.retry_count == 0
+        assert task.max_retries == 2
+
+        # First fail — retry 1/2
+        task.claim()
+        task.fail(reason="error 1")
+        assert task.status == TaskStatus.PENDING
+        assert task.retry_count == 1
+        assert task.error is None
+        assert task.claimed_at is None
+
+        # Second fail — retry 2/2
+        task.claim()
+        task.fail(reason="error 2")
+        assert task.status == TaskStatus.PENDING
+        assert task.retry_count == 2
+        assert task.error is None
+        assert task.claimed_at is None
+
+        # Third fail — exhausted retries, FAILED
+        task.claim()
+        task.fail(reason="error 3")
+        assert task.status == TaskStatus.FAILED
+        assert task.retry_count == 2
+        assert task.error == "error 3"
+
+    def test_task_retry_count_serialization(self):
+        """to_dict()/from_dict() roundtrip preserves retry_count and max_retries."""
+        task = Task.create(job_id="job-1", task_type=TaskType.ANALYZE_FRAMES, context={})
+        task.claim()
+        task.fail(reason="transient")  # retry_count becomes 1
+        assert task.retry_count == 1
+
+        d = task.to_dict()
+        assert d["retry_count"] == 1
+        assert d["max_retries"] == 2
+
+        restored = Task.from_dict(d)
+        assert restored.retry_count == 1
+        assert restored.max_retries == 2
+
+    def test_task_max_retries_custom(self):
+        """Task with max_retries=5 retries 5 times before failing."""
+        task = Task.create(
+            job_id="job-1", task_type=TaskType.ANALYZE_FRAMES,
+            context={}, max_retries=5,
+        )
+        assert task.max_retries == 5
+
+        for i in range(5):
+            task.claim()
+            task.fail(reason=f"error {i}")
+            assert task.status == TaskStatus.PENDING, f"Should retry at attempt {i+1}"
+            assert task.retry_count == i + 1
+
+        # 6th fail should be terminal
+        task.claim()
+        task.fail(reason="final error")
+        assert task.status == TaskStatus.FAILED
+        assert task.error == "final error"
+
+    def test_task_from_dict_missing_retry_fields(self):
+        """Backward compat: old persisted tasks without retry fields."""
+        d = {
+            "id": "abc123", "job_id": "job1", "type": "analyze_frames",
+            "status": "pending", "section_index": 0, "depends_on": [],
+            "context": {}, "result": None, "claimed_at": None,
+            "completed_at": None, "error": None,
+        }
+        task = Task.from_dict(d)
+        assert task.retry_count == 0
+        assert task.max_retries == 2
 
 
 class TestSection:

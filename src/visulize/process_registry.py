@@ -32,6 +32,7 @@ class ProcessRegistry:
         self._children: dict[str, set[int]] = {}  # job_id -> set of child PIDs
         self._start_time = time.monotonic()
         self._data_dir = data_dir
+        self._on_done_hooks: list = []  # list of callable(job_id: str)
 
     # -- Pipeline future tracking --
 
@@ -40,10 +41,19 @@ class ProcessRegistry:
             self._futures[job_id] = future
             future.add_done_callback(lambda f: self._on_pipeline_done(job_id))
 
+    def add_on_done_hook(self, hook) -> None:
+        """Register a callback(job_id) invoked when a pipeline future completes."""
+        self._on_done_hooks.append(hook)
+
     def _on_pipeline_done(self, job_id: str) -> None:
         with self._lock:
             self._futures.pop(job_id, None)
             self._children.pop(job_id, None)
+        for hook in self._on_done_hooks:
+            try:
+                hook(job_id)
+            except Exception:
+                logger.warning("on_done hook failed for job %s", job_id, exc_info=True)
 
     # -- Child subprocess tracking --
 

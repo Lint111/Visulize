@@ -9,7 +9,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from visulize.work.models import Job, Task, Section
+from visulize.work.models import Job, Task, Section, JobStatus
 
 logger = logging.getLogger("visulize.storage")
 
@@ -214,6 +214,31 @@ class Storage:
                 except (json.JSONDecodeError, FileNotFoundError) as exc:
                     logger.warning("Skipping corrupt job file %s: %s", path, exc)
         return jobs
+
+    def delete_job(self, job_id: str) -> bool:
+        """Delete a job directory and all its contents. Returns True if deleted."""
+        import shutil
+        resolved = self._resolve_job_dir(job_id)
+        if resolved is None:
+            return False
+        shutil.rmtree(resolved)
+        return True
+
+    def cleanup_stale_jobs(self, max_age_days: int = 30) -> list[str]:
+        """Delete ERROR jobs older than max_age_days. Returns list of deleted job IDs."""
+        from datetime import datetime, timezone, timedelta
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+        deleted = []
+        for job in self.list_jobs():
+            if job.status == JobStatus.ERROR:
+                try:
+                    updated = datetime.fromisoformat(job.updated_at)
+                    if updated < cutoff:
+                        if self.delete_job(job.id):
+                            deleted.append(job.id)
+                except (ValueError, TypeError):
+                    pass
+        return deleted
 
     # --- Tasks ---
 

@@ -48,8 +48,8 @@ def deduplicate_frames(
     hashes = []
     for f in frames:
         try:
-            img = Image.open(f["path"])
-            hashes.append(_average_hash(img))
+            with Image.open(f["path"]) as img:
+                hashes.append(_average_hash(img))
         except Exception:
             hashes.append(None)
 
@@ -63,12 +63,21 @@ def deduplicate_frames(
     return duplicates
 
 
-def extract_keyframes(video_path, section, output_dir, max_frames=10):
+def _quality_to_qscale(frame_quality: int) -> int:
+    """Convert JPEG quality (0-100) to ffmpeg qscale (1-31).
+
+    Higher quality values produce lower qscale values (better quality).
+    """
+    return max(1, min(31, int(31 - (frame_quality / 100) * 30)))
+
+
+def extract_keyframes(video_path, section, output_dir, max_frames=10, frame_quality=85):
     output_dir.mkdir(parents=True, exist_ok=True)
     start = section["start"]
     end = section["end"]
     duration = end - start
     interval = duration / (max_frames + 1)
+    qscale = _quality_to_qscale(frame_quality)
     frames = []
     for i in range(max_frames):
         timestamp = start + interval * (i + 1)
@@ -76,7 +85,7 @@ def extract_keyframes(video_path, section, output_dir, max_frames=10):
         try:
             tracked_subprocess(
                 ["ffmpeg", "-y", "-ss", f"{timestamp:.3f}", "-i", str(video_path),
-                 "-frames:v", "1", "-q:v", "2", str(out_path)],
+                 "-frames:v", "1", "-q:v", str(qscale), str(out_path)],
                 capture_output=True, check=True, timeout=300,
             )
         except subprocess.TimeoutExpired:
@@ -97,7 +106,7 @@ def extract_keyframes(video_path, section, output_dir, max_frames=10):
             try:
                 tracked_subprocess(
                     ["ffmpeg", "-y", "-ss", f"{new_ts:.3f}", "-i", str(video_path),
-                     "-frames:v", "1", "-q:v", "2", str(out_path)],
+                     "-frames:v", "1", "-q:v", str(qscale), str(out_path)],
                     capture_output=True, check=True, timeout=300,
                 )
             except subprocess.TimeoutExpired:

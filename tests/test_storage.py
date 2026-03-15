@@ -1,9 +1,10 @@
 """Tests for flat file storage helpers."""
 
 import json
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from visulize.storage import Storage
-from visulize.work.models import Job, Task, TaskType, Section
+from visulize.work.models import Job, JobStatus, Task, TaskType, Section
 from visulize.topic_index import TopicIndex
 
 
@@ -210,3 +211,54 @@ class TestVariantStorage:
         store, job = self._setup(tmp_path)
         best = store.get_best_variant(job.id, 5, "frame_001.png", purpose="nonexistent")
         assert best is None
+
+
+class TestDeleteJob:
+    def test_delete_job(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        # Verify job exists
+        assert store.load_job(job.id) is not None
+        # Delete it
+        assert store.delete_job(job.id) is True
+        # Verify it is gone
+        assert store.load_job(job.id) is None
+
+    def test_delete_job_nonexistent(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        assert store.delete_job("nonexistent-id") is False
+
+    def test_cleanup_stale_jobs(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+
+        # Job 1: ERROR + old (should be deleted)
+        j1 = Job.create(source="a.mp4")
+        j1.update_status(JobStatus.ERROR)
+        j1.error = "old failure"
+        old_time = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+        j1.updated_at = old_time
+        store.save_job(j1)
+
+        # Job 2: ERROR + recent (should NOT be deleted)
+        j2 = Job.create(source="b.mp4")
+        j2.update_status(JobStatus.ERROR)
+        j2.error = "recent failure"
+        store.save_job(j2)
+
+        # Job 3: READY + old (should NOT be deleted, not ERROR)
+        j3 = Job.create(source="c.mp4")
+        j3.update_status(JobStatus.READY)
+        j3.updated_at = old_time
+        store.save_job(j3)
+
+        deleted = store.cleanup_stale_jobs(max_age_days=30)
+
+        # Only j1 should be deleted
+        assert len(deleted) == 1
+        assert j1.id in deleted
+        # j2 and j3 should still exist
+        assert store.load_job(j2.id) is not None
+        assert store.load_job(j3.id) is not None
+        # j1 should be gone
+        assert store.load_job(j1.id) is None
