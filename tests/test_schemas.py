@@ -96,3 +96,15 @@ def test_generate_variants_prompt_requires_callouts_for_important():
     prompt = RESULT_SCHEMAS[TaskType.GENERATE_VARIANTS]["_prompt"]
     assert "callout" in prompt.lower() or "numbered" in prompt.lower(), \
         "prompt must require callout variants for important frames"
+
+
+def test_analyze_variant_schema_has_headline():
+    """analyze_variant result schema includes headline field."""
+    schema = RESULT_SCHEMAS[TaskType.ANALYZE_VARIANT]
+    assert "headline" in schema, "headline field missing from analyze_variant schema"
+
+
+def test_annotate_section_schema_has_transition():
+    """annotate_section result schema includes transition_from_previous field."""
+    schema = RESULT_SCHEMAS[TaskType.ANNOTATE_SECTION]
+    assert "transition_from_previous" in schema

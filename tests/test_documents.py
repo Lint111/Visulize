@@ -27,6 +27,7 @@ from visulize.export.documents import (
     _strip_trailing_timestamp,
     _compute_section_quality,
     _heading_slug,
+    _append_variant_evidence,
 )
 
 
@@ -997,7 +998,7 @@ class TestTopicIndexExport:
 
 class TestRenderAnnotatedFrames:
     def test_empty_sections(self, tmp_path):
-        result = _render_annotated_frames([], tmp_path / "out")
+        result, stats = _render_annotated_frames([], tmp_path / "out")
         assert result == {}
 
     def test_missing_image_falls_back(self, tmp_path):
@@ -1009,7 +1010,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": [{"type": "box", "x": 0, "y": 0}]},
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Path gets re-rooted to job_dir (out_dir.parent) / sections/...
         assert "sections/000/keyframes/f0.png" in result["S0"][0]
 
@@ -1022,7 +1023,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": []},
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         assert "sections/000/frame.png" in result["S0"][0]
 
     def test_no_keyframes(self, tmp_path):
@@ -1033,7 +1034,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": [{"type": "box"}]},
             }
         ]
-        result = _render_annotated_frames(sections, tmp_path / "out")
+        result, _ = _render_annotated_frames(sections, tmp_path / "out")
         assert result["S0"] == []
 
     def test_creates_annotated_dir(self, tmp_path):
@@ -1045,7 +1046,7 @@ class TestRenderAnnotatedFrames:
             }
         ]
         out_dir = tmp_path / "out"
-        _render_annotated_frames(sections, out_dir)
+        _render_annotated_frames(sections, out_dir)  # ignore return for dir check
         assert (out_dir / "annotated").is_dir()
 
     def test_reads_from_unwrapped_analysis(self, tmp_path):
@@ -1082,7 +1083,7 @@ class TestRenderAnnotatedFrames:
                 },
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Should produce an annotated file, not fall back to original
         assert "annotated" in result["S0"][0]
 
@@ -1122,10 +1123,55 @@ class TestRenderAnnotatedFrames:
                 },
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Frame 0 should be annotated, frame 1 should be original
         assert "annotated" in result["S0"][0]
         assert "annotated" not in result["S0"][1]
+
+    def test_render_annotated_frames_returns_stats(self, tmp_path):
+        """_render_annotated_frames returns annotation stats as second element."""
+        out_dir = tmp_path / "out"
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": ["/nonexistent/sections/000/keyframes/f0.png"],
+                "analysis": {
+                    "annotations": [
+                        # Oversized: 0.8 * 0.8 = 0.64 > 0.5
+                        {"frame_index": 0, "type": "box", "x": 0.1, "y": 0.1,
+                         "w": 0.8, "h": 0.8, "label": "big"},
+                        # Normal: 0.3 * 0.3 = 0.09
+                        {"frame_index": 0, "type": "box", "x": 0.1, "y": 0.1,
+                         "w": 0.3, "h": 0.3, "label": "small"},
+                    ],
+                },
+            }
+        ]
+        _, stats = _render_annotated_frames(sections, out_dir)
+        assert stats["total_annotations"] == 2
+        assert stats["oversized_count"] == 1
+        # avg_coverage_pct = ((0.64 + 0.09) / 2) * 100 = 36.5
+        assert 0 < stats["avg_coverage_pct"] < 100
+
+    def test_oversized_annotation_gets_label_suffix(self, tmp_path):
+        """Annotations with >50% coverage get [oversized] appended to label."""
+        out_dir = tmp_path / "out"
+        annotations = [
+            {"frame_index": 0, "type": "box", "x": 0, "y": 0,
+             "w": 0.8, "h": 0.8, "label": "huge"},
+            {"frame_index": 0, "type": "box", "x": 0, "y": 0,
+             "w": 0.2, "h": 0.2, "label": "tiny"},
+        ]
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": ["/nonexistent/sections/000/keyframes/f0.png"],
+                "analysis": {"annotations": annotations},
+            }
+        ]
+        _render_annotated_frames(sections, out_dir)
+        assert annotations[0]["label"].endswith("[oversized]")
+        assert "[oversized]" not in annotations[1]["label"]
 
 
 class TestContentHashDedup:
@@ -1888,7 +1934,7 @@ class TestAnnotationCoverageWarning:
             },
         }]
         with caplog.at_level(logging.WARNING):
-            _render_annotated_frames(sections, tmp_path)
+            _, stats = _render_annotated_frames(sections, tmp_path)
 
         assert any("coverage" in r.message.lower() or "oversized" in r.message.lower() for r in caplog.records), \
             "Should warn about annotation covering >50% of frame"
@@ -1948,3 +1994,145 @@ class TestVariantImportanceEndToEnd:
 
         # Low importance (1) → skipped
         assert "Generic angle" not in content
+
+
+def test_parameter_table_filters_generic_ui_state():
+    """Generic UI state values (visible, hidden, enabled) are excluded from parameter tables."""
+    variant_entries = [
+        {
+            "render_mode": "image",
+            "path": "/fake/variant.png",
+            "description": "Test variant",
+            "ui_elements": [
+                {
+                    "name": "Brush Settings",
+                    "values": {"radius": "0.048", "opacity": "106%"},
+                },
+                {
+                    "name": "Sidebar",
+                    "values": {"workspace": "visible", "tabs": "enabled"},
+                },
+                {
+                    "name": "Viewport",
+                    "values": {"drag_mode": "Select Box", "shading": "Solid"},
+                },
+            ],
+        },
+    ]
+    lines: list[str] = []
+    _append_variant_evidence(lines, variant_entries, Path("/fake/output"))
+    joined = "\n".join(lines)
+    # Domain-relevant params kept
+    assert "radius" in joined
+    assert "opacity" in joined
+    # Generic state filtered
+    assert "visible" not in joined
+    assert "enabled" not in joined
+    assert "drag_mode" not in joined
+    assert "Select Box" not in joined
+    # Non-generic viewport param kept
+    assert "shading" in joined
+
+
+def test_variant_evidence_uses_headline_for_alt_text():
+    """Image alt-text uses headline field when available, falls back to truncated description."""
+    variant_entries = [
+        {
+            "render_mode": "image",
+            "path": "/fake/variant1.png",
+            "description": "A very long description that goes on and on about the layer panel showing multiple layers stacked vertically",
+            "headline": "Layer panel with 6 paint layers",
+            "ui_elements": [],
+        },
+        {
+            "render_mode": "image",
+            "path": "/fake/variant2.png",
+            "description": "Another very long description that explains the brush settings toolbar in great detail with many parameters listed and various options shown",
+            "ui_elements": [],
+        },
+    ]
+    lines: list[str] = []
+    _append_variant_evidence(lines, variant_entries, Path("/fake/output"))
+    joined = "\n".join(lines)
+    # Uses headline when present
+    assert "Layer panel with 6 paint layers" in joined
+    # Falls back to truncated description (not full long description)
+    assert "Another very long description that explains the brush settings toolbar in great detail with many parameters listed and various options shown" not in joined
+
+
+def test_section_renders_transition_text(tmp_path):
+    """Sections with transition_from_previous render an italic transition line."""
+    ctx = _make_rich_context()
+    # Add transition_from_previous to section 1's annotations
+    ctx["sections"][1]["annotations"]["transition_from_previous"] = (
+        "With the mesh modeled, the workflow shifts to UV preparation for texturing."
+    )
+    # Section 0 has no transition (first section)
+    ctx["sections"][0]["annotations"]["transition_from_previous"] = ""
+    path = compile_knowledge_doc(ctx, output_dir=tmp_path / "output")
+    text = path.read_text()
+    assert "*With the mesh modeled, the workflow shifts to UV preparation for texturing.*" in text
+
+
+def test_quick_reference_card_rendered(tmp_path):
+    """knowledge.md includes a Quick Reference section after Overview with software and top params."""
+    ctx = _make_rich_context()
+    # Ensure skill.software is present
+    ctx["skill"]["software"] = ["Blender 4.0", "3D-Coat"]
+    # Add variant_findings with high-importance ui_elements to sections
+    ctx["sections"][0]["variant_findings"] = [
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_0a.png",
+            "description": "Radius setting in sculpt mode",
+            "ui_elements": [
+                {"name": "Sculpt Brush", "values": {"radius": "50px", "strength": "0.8"}},
+            ],
+        },
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_0b.png",
+            "description": "Another sculpt setting",
+            "ui_elements": [
+                {"name": "Sculpt Brush", "values": {"radius": "50px"}},
+            ],
+        },
+    ]
+    ctx["sections"][1]["variant_findings"] = [
+        {
+            "importance": 4,
+            "variant_path": "/nonexistent/variant_1a.png",
+            "description": "Brush radius again",
+            "ui_elements": [
+                {"name": "Paint Brush", "values": {"radius": "50px", "falloff": "smooth"}},
+            ],
+        },
+    ]
+    path = compile_knowledge_doc(ctx, tmp_path / "output")
+    text = path.read_text()
+    assert "## Quick Reference" in text
+    # Software listed
+    assert "Blender 4.0" in text
+    assert "3D-Coat" in text
+    # Most frequent param (radius appears 3x with value "50px") is in the table
+    qr_start = text.index("## Quick Reference")
+    # Find end of Quick Reference section (next ## heading)
+    next_heading = text.find("\n## ", qr_start + 1)
+    qr_section = text[qr_start:next_heading] if next_heading != -1 else text[qr_start:]
+    assert "radius" in qr_section
+    assert "50px" in qr_section
+    # Quick Reference appears after Overview
+    overview_start = text.index("## Overview")
+    assert qr_start > overview_start
+
+
+def test_quick_reference_card_absent_without_data(tmp_path):
+    """knowledge.md should NOT have Quick Reference when no software and no high-importance params."""
+    ctx = _make_rich_context()
+    ctx["skill"].pop("software", None)
+    # No variant_findings on sections
+    for sec in ctx["sections"]:
+        sec.pop("variant_findings", None)
+    path = compile_knowledge_doc(ctx, tmp_path / "output")
+    text = path.read_text()
+    assert "## Quick Reference" not in text

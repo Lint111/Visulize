@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 logger = logging.getLogger("visulize.export.documents")
@@ -226,7 +227,7 @@ def _normalize_abstract(abstract: dict) -> dict:
 
 def _render_annotated_frames(
     sections: list[dict], output_dir: Path
-) -> dict[str, list[str]]:
+) -> tuple[dict[str, list[str]], dict]:
     """Render annotated frames for each section.
 
     Creates an ``annotated/`` subdirectory and draws annotations on keyframes
@@ -236,12 +237,18 @@ def _render_annotated_frames(
     Supports per-frame filtering via ``frame_index`` key on annotations and
     normalized (0.0-1.0) coordinates converted to pixels at render time.
 
-    Returns a mapping of ``"S{idx}"`` to a list of output frame paths (strings).
+    Returns a tuple of:
+    - A mapping of ``"S{idx}"`` to a list of output frame paths (strings).
+    - A stats dict with ``total_annotations``, ``oversized_count``, and
+      ``avg_coverage_pct``.
     """
     annotated_dir = output_dir / "annotated"
     annotated_dir.mkdir(parents=True, exist_ok=True)
 
     result: dict[str, list[str]] = {}
+    total_annotations = 0
+    oversized_count = 0
+    coverage_values: list[float] = []
 
     for section in sections:
         idx = section.get("section_index", 0)
@@ -265,13 +272,17 @@ def _render_annotated_frames(
             ):
                 frame_anns = all_annotations
 
-            # Warn about oversized annotations
+            # Track annotation stats and warn about oversized annotations
             for a in frame_anns:
                 a_w = a.get("w", 0)
                 a_h = a.get("h", 0)
                 if isinstance(a_w, (int, float)) and isinstance(a_h, (int, float)):
                     coverage = a_w * a_h
+                    total_annotations += 1
+                    coverage_values.append(coverage)
                     if coverage > 0.5:
+                        oversized_count += 1
+                        a["label"] = a.get("label", "") + " [oversized]"
                         logger.warning(
                             "Oversized annotation on S%d:F%d — %.0f%% coverage (label: %s)",
                             idx, j, coverage * 100, a.get("label", "?"),
@@ -303,7 +314,14 @@ def _render_annotated_frames(
 
         result[key] = frame_outputs
 
-    return result
+    stats = {
+        "total_annotations": total_annotations,
+        "oversized_count": oversized_count,
+        "avg_coverage_pct": round(
+            sum(coverage_values) / len(coverage_values) * 100, 1
+        ) if coverage_values else 0.0,
+    }
+    return result, stats
 
 
 def _render_variant_evidence(
@@ -376,6 +394,85 @@ def _render_variant_evidence(
     return result
 
 
+_GENERIC_VALUES = frozenset({
+    "visible", "hidden", "true", "false", "enabled", "disabled",
+    "on", "off", "yes", "no",
+})
+
+_GENERIC_PARAM_PATTERNS = frozenset({
+    "drag_mode", "workspace", "sidebar", "tabs", "other_tabs",
+    "panel_visible", "section_visible",
+})
+
+
+def _is_domain_relevant(param: str, val: str) -> bool:
+    """Return True if a parameter/value pair is domain-relevant (not generic UI state)."""
+    if str(val).strip().lower() in _GENERIC_VALUES:
+        return False
+    param_lower = param.lower()
+    for pattern in _GENERIC_PARAM_PATTERNS:
+        if pattern in param_lower:
+            return False
+    return True
+
+
+def _render_quick_reference(
+    sections: list[dict], context: dict
+) -> list[str]:
+    """Render a Quick Reference card with software, layer stack, and top parameters."""
+    lines: list[str] = []
+
+    # Software
+    skill = context.get("skill", {})
+    software = skill.get("software", [])
+    if software:
+        lines.append("## Quick Reference")
+        lines.append("")
+        lines.append(f"**Software:** {', '.join(software)}")
+        lines.append("")
+
+    # Collect all parameter name/value pairs from high-importance variants
+    param_freq: dict[str, list[str]] = {}  # param_name -> [values]
+    for section in sections:
+        for vf in section.get("variant_findings", []):
+            importance = vf.get("importance", 0)
+            if importance < 4:
+                continue
+            for ue in vf.get("ui_elements", []):
+                for param, val in ue.get("values", {}).items():
+                    if _is_domain_relevant(param, str(val)):
+                        param_freq.setdefault(param, []).append(str(val))
+
+    if not param_freq and not software:
+        return []  # Nothing to show
+
+    # Rank by frequency, take top 10
+    ranked = sorted(param_freq.items(), key=lambda x: -len(x[1]))[:10]
+    if ranked:
+        lines.append("| Setting | Value |")
+        lines.append("|---------|-------|")
+        for param, values in ranked:
+            most_common = Counter(values).most_common(1)[0][0]
+            lines.append(f"| {param} | {most_common} |")
+        lines.append("")
+
+    return lines
+
+
+def _truncate_to_sentence(text: str, max_len: int = 120) -> str:
+    """Truncate text to first sentence, capped at max_len characters."""
+    if not text:
+        return "Visual reference"
+    # Find first sentence boundary
+    for sep in (". ", ".\n"):
+        pos = text.find(sep)
+        if 0 < pos < max_len:
+            return text[:pos + 1]
+    if len(text) <= max_len:
+        return text
+    return text[:max_len - 1] + "\u2026"
+
+
 def _append_variant_evidence(
     lines: list[str],
     variant_entries: list[dict],
@@ -394,15 +491,22 @@ def _append_variant_evidence(
     for v in image_variants:
         if v["path"]:
             rel = _relative_path(v["path"], output_dir)
-            lines.append(f"![{v['description']}]({rel})")
+            caption = v.get("headline") or _truncate_to_sentence(v["description"], max_len=120)
+            lines.append(f"![{caption}]({rel})")
         if v["ui_elements"]:
-            lines.append("")
-            lines.append("| Parameter | Value |")
-            lines.append("|-----------|-------|")
+            filtered_rows = []
             for ue in v["ui_elements"]:
                 for param, val in ue.get("values", {}).items():
-                    lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
-            lines.append("")
+                    if _is_domain_relevant(param, val):
+                        filtered_rows.append(
+                            f"| {ue.get('name', param)} — {param} | {val} |"
+                        )
+            if filtered_rows:
+                lines.append("")
+                lines.append("| Parameter | Value |")
+                lines.append("|-----------|-------|")
+                lines.extend(filtered_rows)
+                lines.append("")
 
     if text_variants:
         lines.append("**Observations:**")
@@ -891,7 +995,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     idx_to_title = _build_index_to_title(sections)
 
     # Render annotated frames (best-effort).
-    frame_map = _render_annotated_frames(sections, output_dir)
+    frame_map, annotation_stats = _render_annotated_frames(sections, output_dir)
 
     # Build quality map for variant tiering
     node_graphs = context.get("node_graphs", {})
@@ -962,6 +1066,11 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     else:
         lines.append("No summary available.")
         lines.append("")
+
+    # -- Quick Reference ---------------------------------------------------
+    quick_ref = _render_quick_reference(sections, context)
+    if quick_ref:
+        lines.extend(quick_ref)
 
     # -- Key Topics (from consolidated topic index) --------------------------
     topic_index_data = context.get("topic_index", {})
@@ -1103,6 +1212,14 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                         heading += f" ({ts_label})"
                     lines.append(heading)
                     lines.append("")
+
+                    # Transition from previous section
+                    ann = section.get("annotations", {})
+                    if isinstance(ann, dict):
+                        transition = ann.get("transition_from_previous", "")
+                        if transition:
+                            lines.append(f"*{transition}*")
+                            lines.append("")
 
                     # Section summary — truncated to 2 sentences for scannability
                     summary_text = _strip_step_prefix(_get_summary_text(section))
