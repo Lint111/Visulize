@@ -227,7 +227,7 @@ def _normalize_abstract(abstract: dict) -> dict:
 
 def _render_annotated_frames(
     sections: list[dict], output_dir: Path
-) -> dict[str, list[str]]:
+) -> tuple[dict[str, list[str]], dict]:
     """Render annotated frames for each section.
 
     Creates an ``annotated/`` subdirectory and draws annotations on keyframes
@@ -237,12 +237,18 @@ def _render_annotated_frames(
     Supports per-frame filtering via ``frame_index`` key on annotations and
     normalized (0.0-1.0) coordinates converted to pixels at render time.
 
-    Returns a mapping of ``"S{idx}"`` to a list of output frame paths (strings).
+    Returns a tuple of:
+    - A mapping of ``"S{idx}"`` to a list of output frame paths (strings).
+    - A stats dict with ``total_annotations``, ``oversized_count``, and
+      ``avg_coverage_pct``.
     """
     annotated_dir = output_dir / "annotated"
     annotated_dir.mkdir(parents=True, exist_ok=True)
 
     result: dict[str, list[str]] = {}
+    total_annotations = 0
+    oversized_count = 0
+    coverage_values: list[float] = []
 
     for section in sections:
         idx = section.get("section_index", 0)
@@ -266,13 +272,17 @@ def _render_annotated_frames(
             ):
                 frame_anns = all_annotations
 
-            # Warn about oversized annotations
+            # Track annotation stats and warn about oversized annotations
             for a in frame_anns:
                 a_w = a.get("w", 0)
                 a_h = a.get("h", 0)
                 if isinstance(a_w, (int, float)) and isinstance(a_h, (int, float)):
                     coverage = a_w * a_h
+                    total_annotations += 1
+                    coverage_values.append(coverage)
                     if coverage > 0.5:
+                        oversized_count += 1
+                        a["label"] = a.get("label", "") + " [oversized]"
                         logger.warning(
                             "Oversized annotation on S%d:F%d — %.0f%% coverage (label: %s)",
                             idx, j, coverage * 100, a.get("label", "?"),
@@ -304,7 +314,14 @@ def _render_annotated_frames(
 
         result[key] = frame_outputs
 
-    return result
+    stats = {
+        "total_annotations": total_annotations,
+        "oversized_count": oversized_count,
+        "avg_coverage_pct": round(
+            sum(coverage_values) / len(coverage_values) * 100, 1
+        ) if coverage_values else 0.0,
+    }
+    return result, stats
 
 
 def _render_variant_evidence(
@@ -978,7 +995,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
     idx_to_title = _build_index_to_title(sections)
 
     # Render annotated frames (best-effort).
-    frame_map = _render_annotated_frames(sections, output_dir)
+    frame_map, annotation_stats = _render_annotated_frames(sections, output_dir)
 
     # Build quality map for variant tiering
     node_graphs = context.get("node_graphs", {})

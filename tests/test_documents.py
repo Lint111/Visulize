@@ -998,7 +998,7 @@ class TestTopicIndexExport:
 
 class TestRenderAnnotatedFrames:
     def test_empty_sections(self, tmp_path):
-        result = _render_annotated_frames([], tmp_path / "out")
+        result, stats = _render_annotated_frames([], tmp_path / "out")
         assert result == {}
 
     def test_missing_image_falls_back(self, tmp_path):
@@ -1010,7 +1010,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": [{"type": "box", "x": 0, "y": 0}]},
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Path gets re-rooted to job_dir (out_dir.parent) / sections/...
         assert "sections/000/keyframes/f0.png" in result["S0"][0]
 
@@ -1023,7 +1023,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": []},
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         assert "sections/000/frame.png" in result["S0"][0]
 
     def test_no_keyframes(self, tmp_path):
@@ -1034,7 +1034,7 @@ class TestRenderAnnotatedFrames:
                 "analysis": {"annotations": [{"type": "box"}]},
             }
         ]
-        result = _render_annotated_frames(sections, tmp_path / "out")
+        result, _ = _render_annotated_frames(sections, tmp_path / "out")
         assert result["S0"] == []
 
     def test_creates_annotated_dir(self, tmp_path):
@@ -1046,7 +1046,7 @@ class TestRenderAnnotatedFrames:
             }
         ]
         out_dir = tmp_path / "out"
-        _render_annotated_frames(sections, out_dir)
+        _render_annotated_frames(sections, out_dir)  # ignore return for dir check
         assert (out_dir / "annotated").is_dir()
 
     def test_reads_from_unwrapped_analysis(self, tmp_path):
@@ -1083,7 +1083,7 @@ class TestRenderAnnotatedFrames:
                 },
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Should produce an annotated file, not fall back to original
         assert "annotated" in result["S0"][0]
 
@@ -1123,10 +1123,55 @@ class TestRenderAnnotatedFrames:
                 },
             }
         ]
-        result = _render_annotated_frames(sections, out_dir)
+        result, _ = _render_annotated_frames(sections, out_dir)
         # Frame 0 should be annotated, frame 1 should be original
         assert "annotated" in result["S0"][0]
         assert "annotated" not in result["S0"][1]
+
+    def test_render_annotated_frames_returns_stats(self, tmp_path):
+        """_render_annotated_frames returns annotation stats as second element."""
+        out_dir = tmp_path / "out"
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": ["/nonexistent/sections/000/keyframes/f0.png"],
+                "analysis": {
+                    "annotations": [
+                        # Oversized: 0.8 * 0.8 = 0.64 > 0.5
+                        {"frame_index": 0, "type": "box", "x": 0.1, "y": 0.1,
+                         "w": 0.8, "h": 0.8, "label": "big"},
+                        # Normal: 0.3 * 0.3 = 0.09
+                        {"frame_index": 0, "type": "box", "x": 0.1, "y": 0.1,
+                         "w": 0.3, "h": 0.3, "label": "small"},
+                    ],
+                },
+            }
+        ]
+        _, stats = _render_annotated_frames(sections, out_dir)
+        assert stats["total_annotations"] == 2
+        assert stats["oversized_count"] == 1
+        # avg_coverage_pct = ((0.64 + 0.09) / 2) * 100 = 36.5
+        assert 0 < stats["avg_coverage_pct"] < 100
+
+    def test_oversized_annotation_gets_label_suffix(self, tmp_path):
+        """Annotations with >50% coverage get [oversized] appended to label."""
+        out_dir = tmp_path / "out"
+        annotations = [
+            {"frame_index": 0, "type": "box", "x": 0, "y": 0,
+             "w": 0.8, "h": 0.8, "label": "huge"},
+            {"frame_index": 0, "type": "box", "x": 0, "y": 0,
+             "w": 0.2, "h": 0.2, "label": "tiny"},
+        ]
+        sections = [
+            {
+                "section_index": 0,
+                "keyframe_paths": ["/nonexistent/sections/000/keyframes/f0.png"],
+                "analysis": {"annotations": annotations},
+            }
+        ]
+        _render_annotated_frames(sections, out_dir)
+        assert annotations[0]["label"].endswith("[oversized]")
+        assert "[oversized]" not in annotations[1]["label"]
 
 
 class TestContentHashDedup:
@@ -1889,7 +1934,7 @@ class TestAnnotationCoverageWarning:
             },
         }]
         with caplog.at_level(logging.WARNING):
-            _render_annotated_frames(sections, tmp_path)
+            _, stats = _render_annotated_frames(sections, tmp_path)
 
         assert any("coverage" in r.message.lower() or "oversized" in r.message.lower() for r in caplog.records), \
             "Should warn about annotation covering >50% of frame"
