@@ -2218,3 +2218,78 @@ class TestSkipStages:
         tasks = store.load_tasks(job.id)
         ann = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
         assert len(ann) == 1
+
+
+class TestWorkloadTuningIntegration:
+    def _setup(self, tmp_path, options=None):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4", options=options)
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_fast_preset_full_pipeline(self, tmp_path):
+        """Fast preset: variant cap=4, sonnet model, skips node graphs/code/equations."""
+        from visulize.config import resolve_options
+        opts = resolve_options(preset="fast")
+        store, job, queue, scheduler = self._setup(tmp_path, options=opts)
+
+        # Spawn initial tasks
+        sections = [{"index": 0, "frame_paths": ["/f.png"], "transcript": "hi", "timestamp_range": [0, 10]}]
+        initial = scheduler.spawn_initial_tasks(job.id, sections)
+
+        # Check model stamps on initial tasks
+        st = [t for t in initial if t.type == TaskType.SUMMARIZE_TRANSCRIPT][0]
+        assert st.agent_model == "sonnet"  # from fast preset models
+
+        # Complete analyze_frames with node graph flag
+        af = [t for t in initial if t.type == TaskType.ANALYZE_FRAMES][0]
+        queue.claim(af.id, job.id)
+        queue.submit_result(af.id, job.id, result={
+            "analysis": {
+                "contains_node_graph": True,
+                "frame_descriptions": [
+                    {"contains_node_graph": True, "node_graph_type": "shader", "description": "test"},
+                ],
+            },
+        })
+
+        # Node graph should NOT have spawned (in skip_stages)
+        tasks = store.load_tasks(job.id)
+        ng = [t for t in tasks if t.type == TaskType.ANALYZE_NODE_GRAPH]
+        assert len(ng) == 0
+
+        # Complete summarize, drive to annotate
+        queue.claim(st.id, job.id)
+        queue.submit_result(st.id, job.id, result={"summary": "test"})
+        tasks = store.load_tasks(job.id)
+        ann = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
+        assert len(ann) == 1
+
+        queue.claim(ann[0].id, job.id)
+        queue.submit_result(ann[0].id, job.id, result={"annotations": {}})
+
+        # generate_variants should have spawned (not in skip_stages for fast preset)
+        tasks = store.load_tasks(job.id)
+        gv = [t for t in tasks if t.type == TaskType.GENERATE_VARIANTS]
+        assert len(gv) == 1
+
+        # Complete generate_variants with 6 variants
+        queue.claim(gv[0].id, job.id)
+        queue.submit_result(gv[0].id, job.id, result={
+            "variants": [
+                {"variant_path": f"/v{i}.png", "importance": 5 - i, "variant_type": "crop"}
+                for i in range(6)
+            ],
+        })
+
+        # Only top 4 should have spawned (max_variants_per_section=4)
+        tasks = store.load_tasks(job.id)
+        av = [t for t in tasks if t.type == TaskType.ANALYZE_VARIANT]
+        assert len(av) == 4
+
+        # All should be stamped with sonnet
+        for t in av:
+            assert t.agent_model == "sonnet"
