@@ -2013,3 +2013,17 @@ def test_variant_evidence_uses_headline_for_alt_text():
     assert "Layer panel with 6 paint layers" in joined
     # Falls back to truncated description (not full long description)
     assert "Another very long description that explains the brush settings toolbar in great detail with many parameters listed and various options shown" not in joined
+
+
+def test_section_renders_transition_text(tmp_path):
+    """Sections with transition_from_previous render an italic transition line."""
+    ctx = _make_rich_context()
+    # Add transition_from_previous to section 1's annotations
+    ctx["sections"][1]["annotations"]["transition_from_previous"] = (
+        "With the mesh modeled, the workflow shifts to UV preparation for texturing."
+    )
+    # Section 0 has no transition (first section)
+    ctx["sections"][0]["annotations"]["transition_from_previous"] = ""
+    path = compile_knowledge_doc(ctx, output_dir=tmp_path / "output")
+    text = path.read_text()
+    assert "*With the mesh modeled, the workflow shifts to UV preparation for texturing.*" in text

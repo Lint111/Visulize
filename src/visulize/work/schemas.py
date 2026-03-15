@@ -241,9 +241,13 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "If the relevant region is larger, use MULTIPLE smaller boxes. "
             "COLOR CODING: cyan = tool/action being used, yellow = parameter/value being set, "
             "green = result/output of the operation. "
+            "TRANSITION: Write one sentence explaining how this section builds on or "
+            "transitions from the previous section. For the first section (section 0), "
+            "leave transition_from_previous as an empty string. "
         ),
         "section_title": "Short descriptive title for this section",
         "key_techniques": ["Technique 1", "Technique 2"],
+        "transition_from_previous": "One sentence: how this section builds on or transitions from the previous section's work. Empty string for section 0.",
     },
     TaskType.COMPILE_SUMMARY: {
         "_description": "Synthesize all sections into a coherent overview.",

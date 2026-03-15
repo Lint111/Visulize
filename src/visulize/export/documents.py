@@ -1147,6 +1147,14 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append(heading)
                     lines.append("")
 
+                    # Transition from previous section
+                    ann = section.get("annotations", {})
+                    if isinstance(ann, dict):
+                        transition = ann.get("transition_from_previous", "")
+                        if transition:
+                            lines.append(f"*{transition}*")
+                            lines.append("")
+
                     # Section summary — truncated to 2 sentences for scannability
                     summary_text = _strip_step_prefix(_get_summary_text(section))
                     if summary_text:
