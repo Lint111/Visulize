@@ -23,8 +23,15 @@ def _tokenize_query(query: str) -> list[str]:
 
 
 def _load_index(job_dir: Path) -> dict[str, Any] | None:
-    """Load search_index.json from job_dir/output/. Returns None if missing or corrupt."""
+    """Load search_index.json from job_dir/output/ or job_dir/ directly.
+
+    Synthesis directories store the index at ``<slug>/search_index.json``
+    (no ``output/`` subdirectory), so we check both locations.
+    """
     index_path = job_dir / "output" / "search_index.json"
+    if not index_path.exists():
+        # Fallback: check directly in dir (synthesis layout)
+        index_path = job_dir / "search_index.json"
     if not index_path.exists():
         return None
     try:
@@ -45,7 +52,11 @@ def _filter_by_corpus(
 def _read_chunk_content(chunk: dict[str, Any], job_dir: Path) -> str:
     """Read full content for a chunk from disk."""
     file_name = chunk["file"]
-    file_path = job_dir / "output" / file_name
+    # Synthesis docs store files directly in the dir, not in output/
+    if file_name == "synthesis.md":
+        file_path = job_dir / file_name
+    else:
+        file_path = job_dir / "output" / file_name
 
     if file_name == "operations.json":
         ops_data = json.loads(file_path.read_text())
@@ -74,10 +85,15 @@ def search_knowledge(
     verbose: bool = False,
     page: int = 1,
     page_size: int = 10,
+    synthesis_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Search across one or more job indexes with three-tier scoring.
 
     Returns {total, page, page_size, results}.
+
+    When *synthesis_dir* is provided, also searches synthesis documents
+    (Tier 0, score 4.0) and may short-circuit with a ``rewrite_requested``
+    response if pending feedback exceeds the rewrite threshold.
     """
     if corpus is None:
         corpus = list(_DEFAULT_CORPUS)
@@ -85,6 +101,98 @@ def search_knowledge(
     tokens = _tokenize_query(query)
     query_lower = query.lower().strip()
     all_results: list[dict[str, Any]] = []
+    synthesis_results: list[dict[str, Any]] = []
+
+    # --- Synthesis search (Tier 0) ---
+    if synthesis_dir is not None and synthesis_dir.exists():
+        from visulize.search.topic_matcher import find_matching_topic
+
+        syn_topics: list[dict[str, Any]] = []
+        for meta_path in synthesis_dir.glob("*/meta.json"):
+            try:
+                meta = json.loads(meta_path.read_text())
+                meta["_dir"] = meta_path.parent
+                syn_topics.append(meta)
+            except (json.JSONDecodeError, OSError):
+                continue
+
+        if syn_topics:
+            match = find_matching_topic(
+                query,
+                [{"name": t["topic"], "source_queries": t.get("source_queries", [])} for t in syn_topics],
+            )
+            if match is not None:
+                # Find the corresponding meta entry
+                matched_meta = next(
+                    t for t in syn_topics if t["topic"] == match["name"]
+                )
+                slug = matched_meta["slug"]
+                topic_dir = matched_meta["_dir"]
+
+                # Check rewrite threshold
+                pending_count = matched_meta.get("pending_feedback_count", 0)
+                threshold = matched_meta.get("rewrite_threshold", 999)
+                if pending_count >= threshold:
+                    current_doc = ""
+                    doc_path = topic_dir / "synthesis.md"
+                    if doc_path.exists():
+                        current_doc = doc_path.read_text()
+
+                    pending_feedback: list[dict[str, Any]] = []
+                    feedback_path = topic_dir / "feedback.jsonl"
+                    if feedback_path.exists():
+                        for line in feedback_path.read_text().strip().split("\n"):
+                            if line.strip():
+                                try:
+                                    entry = json.loads(line)
+                                    if not entry.get("processed", False):
+                                        pending_feedback.append(entry)
+                                except json.JSONDecodeError:
+                                    continue
+
+                    return {
+                        "rewrite_requested": True,
+                        "topic": matched_meta["topic"],
+                        "topic_slug": slug,
+                        "current_doc": current_doc,
+                        "pending_feedback": pending_feedback,
+                        "instructions": (
+                            "Rewrite the synthesis document incorporating the pending feedback. "
+                            "Then call submit_synthesis(topic_slug, updated_doc). "
+                            "After that, re-call search_knowledge with your original query."
+                        ),
+                    }
+
+                # Below threshold — add synthesis chunks as Tier 0 results
+                syn_index = _load_index(topic_dir)
+                if syn_index is not None:
+                    syn_chunks = syn_index.get("chunks", [])
+                    for chunk in syn_chunks:
+                        heading_content = (
+                            chunk.get("heading", "") + " " + chunk.get("content_preview", "")
+                        ).lower()
+                        if any(t in heading_content for t in tokens):
+                            entry: dict[str, Any] = {
+                                "job_id": syn_index.get("job_id", ""),
+                                "source": syn_index.get("source", ""),
+                                "id": chunk["id"],
+                                "file": chunk["file"],
+                                "heading": chunk["heading"],
+                                "score": 4.0,
+                                "tier": "synthesis",
+                                "tags": chunk.get("tags", []),
+                                "content_preview": chunk.get("content_preview", ""),
+                                "images": chunk.get("images", []),
+                                "source_type": "synthesis",
+                                "topic_slug": slug,
+                            }
+                            if "start_line" in chunk:
+                                entry["start_line"] = chunk["start_line"]
+                            if "end_line" in chunk:
+                                entry["end_line"] = chunk["end_line"]
+                            if verbose:
+                                entry["content"] = _read_chunk_content(chunk, topic_dir)
+                            synthesis_results.append(entry)
 
     for job_dir in job_dirs:
         index = _load_index(job_dir)
@@ -161,6 +269,9 @@ def search_knowledge(
 
         all_results.extend(scored.values())
 
+    # Prepend synthesis results (Tier 0) before sorting
+    all_results = synthesis_results + all_results
+
     # Sort: score desc, file name asc, start_line asc
     all_results.sort(
         key=lambda r: (-r["score"], r["file"], r.get("start_line") or 0)
@@ -198,6 +309,7 @@ def _make_result(
         "tags": chunk.get("tags", []),
         "content_preview": chunk.get("content_preview", ""),
         "images": chunk.get("images", []),
+        "source_type": "job",
     }
     if "start_line" in chunk:
         entry["start_line"] = chunk["start_line"]
