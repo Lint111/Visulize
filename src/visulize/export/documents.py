@@ -376,6 +376,28 @@ def _render_variant_evidence(
     return result
 
 
+_GENERIC_VALUES = frozenset({
+    "visible", "hidden", "true", "false", "enabled", "disabled",
+    "on", "off", "yes", "no",
+})
+
+_GENERIC_PARAM_PATTERNS = frozenset({
+    "drag_mode", "workspace", "sidebar", "tabs", "other_tabs",
+    "panel_visible", "section_visible",
+})
+
+
+def _is_domain_relevant(param: str, val: str) -> bool:
+    """Return True if a parameter/value pair is domain-relevant (not generic UI state)."""
+    if str(val).strip().lower() in _GENERIC_VALUES:
+        return False
+    param_lower = param.lower()
+    for pattern in _GENERIC_PARAM_PATTERNS:
+        if pattern in param_lower:
+            return False
+    return True
+
+
 def _append_variant_evidence(
     lines: list[str],
     variant_entries: list[dict],
@@ -396,13 +418,19 @@ def _append_variant_evidence(
             rel = _relative_path(v["path"], output_dir)
             lines.append(f"![{v['description']}]({rel})")
         if v["ui_elements"]:
-            lines.append("")
-            lines.append("| Parameter | Value |")
-            lines.append("|-----------|-------|")
+            filtered_rows = []
             for ue in v["ui_elements"]:
                 for param, val in ue.get("values", {}).items():
-                    lines.append(f"| {ue.get('name', param)} — {param} | {val} |")
-            lines.append("")
+                    if _is_domain_relevant(param, val):
+                        filtered_rows.append(
+                            f"| {ue.get('name', param)} — {param} | {val} |"
+                        )
+            if filtered_rows:
+                lines.append("")
+                lines.append("| Parameter | Value |")
+                lines.append("|-----------|-------|")
+                lines.extend(filtered_rows)
+                lines.append("")
 
     if text_variants:
         lines.append("**Observations:**")

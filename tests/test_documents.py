@@ -27,6 +27,7 @@ from visulize.export.documents import (
     _strip_trailing_timestamp,
     _compute_section_quality,
     _heading_slug,
+    _append_variant_evidence,
 )
 
 
@@ -1948,3 +1949,41 @@ class TestVariantImportanceEndToEnd:
 
         # Low importance (1) → skipped
         assert "Generic angle" not in content
+
+
+def test_parameter_table_filters_generic_ui_state():
+    """Generic UI state values (visible, hidden, enabled) are excluded from parameter tables."""
+    variant_entries = [
+        {
+            "render_mode": "image",
+            "path": "/fake/variant.png",
+            "description": "Test variant",
+            "ui_elements": [
+                {
+                    "name": "Brush Settings",
+                    "values": {"radius": "0.048", "opacity": "106%"},
+                },
+                {
+                    "name": "Sidebar",
+                    "values": {"workspace": "visible", "tabs": "enabled"},
+                },
+                {
+                    "name": "Viewport",
+                    "values": {"drag_mode": "Select Box", "shading": "Solid"},
+                },
+            ],
+        },
+    ]
+    lines: list[str] = []
+    _append_variant_evidence(lines, variant_entries, Path("/fake/output"))
+    joined = "\n".join(lines)
+    # Domain-relevant params kept
+    assert "radius" in joined
+    assert "opacity" in joined
+    # Generic state filtered
+    assert "visible" not in joined
+    assert "enabled" not in joined
+    assert "drag_mode" not in joined
+    assert "Select Box" not in joined
+    # Non-generic viewport param kept
+    assert "shading" in joined
