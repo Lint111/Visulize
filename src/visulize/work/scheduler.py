@@ -232,6 +232,7 @@ class Scheduler:
                         "section_index": idx,
                         "timestamp_range": section["timestamp_range"],
                     },
+                    agent_model=self._get_model_for_type(job_id, TaskType.ANALYZE_FRAMES),
                 )
                 created.append(t_analyze)
             t_summarize = self._queue.create_task(
@@ -242,6 +243,7 @@ class Scheduler:
                     "section_index": idx,
                     "timestamp_range": section["timestamp_range"],
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.SUMMARIZE_TRANSCRIPT),
             )
             created.append(t_summarize)
         return created
@@ -267,6 +269,7 @@ class Scheduler:
                     "section_index": idx,
                     "timestamp_range": section.get("timestamp_range", []),
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.ANALYZE_FRAMES),
             )
             created.append(t)
         return created
@@ -329,6 +332,7 @@ class Scheduler:
                     "section_index": section_index,
                     "timestamp_range": ts_range,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.ANALYZE_FRAMES),
             )
             t_summarize = self._queue.create_task(
                 job_id, TaskType.SUMMARIZE_TRANSCRIPT,
@@ -339,6 +343,7 @@ class Scheduler:
                     "section_index": section_index,
                     "timestamp_range": ts_range,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.SUMMARIZE_TRANSCRIPT),
             )
             created.extend([t_analyze, t_summarize])
 
@@ -491,6 +496,7 @@ class Scheduler:
                     "section_index": section_index,
                     "known_topics": known_topics,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.ANNOTATE_SECTION),
             )
             return [task]
         return []
@@ -499,6 +505,8 @@ class Scheduler:
         self, job_id: str, tasks: list[Task], completed_task: Task
     ) -> list[Task]:
         """Spawn analyze_node_graph for frames flagged as containing node graphs."""
+        if self._should_skip_stage(job_id, "analyze_node_graph"):
+            return []
         result = completed_task.result or {}
         analysis = result.get("analysis", result)
         if isinstance(analysis, dict) and "analysis" in analysis and isinstance(analysis["analysis"], dict):
@@ -555,6 +563,7 @@ class Scheduler:
                 "transcript": completed_task.context.get("transcript", ""),
                 "section_topic": analysis.get("section_topic", "") if isinstance(analysis, dict) else "",
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.ANALYZE_NODE_GRAPH),
         )
         return [task]
 
@@ -562,6 +571,8 @@ class Scheduler:
         self, job_id: str, tasks: list[Task], completed_task: Task
     ) -> list[Task]:
         """Spawn extract_code_blocks for frames flagged as containing code."""
+        if self._should_skip_stage(job_id, "extract_code_blocks"):
+            return []
         result = completed_task.result or {}
         analysis = result.get("analysis", result)
         if isinstance(analysis, dict) and "analysis" in analysis and isinstance(analysis["analysis"], dict):
@@ -603,6 +614,7 @@ class Scheduler:
                 "transcript": completed_task.context.get("transcript", ""),
                 "section_topic": analysis.get("section_topic", "") if isinstance(analysis, dict) else "",
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_CODE_BLOCKS),
         )
         return [task]
 
@@ -610,6 +622,8 @@ class Scheduler:
         self, job_id: str, tasks: list[Task], completed_task: Task
     ) -> list[Task]:
         """Spawn extract_equations for frames flagged as containing equations."""
+        if self._should_skip_stage(job_id, "extract_equations"):
+            return []
         result = completed_task.result or {}
         analysis = result.get("analysis", result)
         if isinstance(analysis, dict) and "analysis" in analysis and isinstance(analysis["analysis"], dict):
@@ -650,6 +664,7 @@ class Scheduler:
                 "transcript": completed_task.context.get("transcript", ""),
                 "section_topic": analysis.get("section_topic", "") if isinstance(analysis, dict) else "",
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_EQUATIONS),
         )
         return [task]
 
@@ -657,6 +672,8 @@ class Scheduler:
         self, job_id: str, tasks: list[Task], completed_annotate: Task
     ) -> list[Task]:
         """Spawn generate_variants for a section after annotate_section completes."""
+        if self._should_skip_stage(job_id, "generate_variants"):
+            return []
         section_index = completed_annotate.section_index
         already_exists = any(
             t.type == TaskType.GENERATE_VARIANTS
@@ -680,8 +697,37 @@ class Scheduler:
                 "annotations": annotations,
                 "section_index": section_index,
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.GENERATE_VARIANTS),
         )
         return [task]
+
+    def _get_job_option(self, job_id: str, key: str, default=None):
+        """Read an option from the job's options dict."""
+        job = self._storage.load_job(job_id)
+        if job is None:
+            return default
+        return job.options.get(key, default)
+
+    def _get_model_for_type(self, job_id: str, task_type: TaskType) -> str | None:
+        """Look up model override for a task type from job options."""
+        models = self._get_job_option(job_id, "models", {})
+        if not isinstance(models, dict):
+            return None
+        return models.get(task_type.value)
+
+    _SKIPPABLE_STAGES = frozenset({
+        "analyze_node_graph", "extract_code_blocks", "extract_equations",
+        "generate_variants",
+    })
+
+    def _should_skip_stage(self, job_id: str, task_type_value: str) -> bool:
+        """Check if a task type should be skipped per job options."""
+        if task_type_value not in self._SKIPPABLE_STAGES:
+            return False
+        skip = self._get_job_option(job_id, "skip_stages", [])
+        if not isinstance(skip, list):
+            return False
+        return task_type_value in skip
 
     def _try_spawn_analyze_variants(
         self, job_id: str, tasks: list[Task], completed_gen: Task
@@ -691,6 +737,13 @@ class Scheduler:
         variants = result.get("variants", [])
         if not variants:
             return []
+
+        # Apply variant cap: sort by importance, keep top N
+        max_v = self._get_job_option(job_id, "max_variants_per_section")
+        if max_v is not None:
+            variants = sorted(
+                variants, key=lambda v: v.get("importance", 0), reverse=True
+            )[:max_v]
 
         created = []
         for i, variant in enumerate(variants):
@@ -709,6 +762,7 @@ class Scheduler:
                     "section_index": completed_gen.section_index,
                     "variant_index": i,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.ANALYZE_VARIANT),
             )
             created.append(task)
         return created
@@ -755,6 +809,7 @@ class Scheduler:
                     "all_sections": section_summaries,
                     "topic_clusters": topic_clusters,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.CONSOLIDATE_TOPICS),
             )
             return [task]
         return []
@@ -818,6 +873,7 @@ class Scheduler:
                 "sections": sections_data,
                 "known_topics": known_topics,
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_SUMMARY),
         )
         return [task]
 
@@ -856,6 +912,7 @@ class Scheduler:
                     "sections": sections_data,
                     "known_topics": known_topics,
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.DISTILL_CHUNK),
             )
             created.append(task)
         return created
@@ -887,6 +944,7 @@ class Scheduler:
                 "distilled_chunks": distilled_chunks,
                 "known_topics": known_topics,
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_SUMMARY),
         )
         return [task]
 
@@ -908,6 +966,7 @@ class Scheduler:
                     "summary": compile_task.result,
                     "video_meta": manifest.get("video_meta", {}),
                 },
+                agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_SKILL),
             )
             return [task]
         return []
@@ -954,6 +1013,7 @@ class Scheduler:
             job_id, TaskType.EXTRACT_KNOWLEDGE,
             depends_on=[compile_task.id],
             context=context,
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_KNOWLEDGE),
         )
         return [task]
 
@@ -995,6 +1055,7 @@ class Scheduler:
                 "abstract": ek_result.get("abstract", {}),
                 "sections": sections_data,
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_OPERATIONS),
         )
         return [task]
 
@@ -1051,6 +1112,7 @@ class Scheduler:
             job_id, TaskType.COMPILE_DOCUMENTS,
             depends_on=[eo_task.id],
             context=context,
+            agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_DOCUMENTS),
         )
         return [task]
 
@@ -1082,6 +1144,7 @@ class Scheduler:
                 "section_index": section_index,
                 "known_operations": known_operations,
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_SECTION_OPERATIONS),
         )
         return [task]
 
@@ -1138,6 +1201,7 @@ class Scheduler:
                 "skill": ek_result.get("skill", {}),
                 "abstract": ek_result.get("abstract", {}),
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.CONSOLIDATE_OPERATIONS),
         )
         return [task]
 
@@ -1196,6 +1260,7 @@ class Scheduler:
             job_id, TaskType.COMPILE_DOCUMENTS,
             depends_on=[co_task.id],
             context=context,
+            agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_DOCUMENTS),
         )
         return [task]
 
@@ -1227,6 +1292,7 @@ class Scheduler:
                 "sections": sections_data,
                 "video_meta": manifest.get("video_meta", {}),
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.ABSTRACT_KNOWLEDGE),
         )
         return [task]
 
@@ -1270,5 +1336,6 @@ class Scheduler:
                 "sections": sections_data,
                 "video_meta": manifest.get("video_meta", {}),
             },
+            agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_DOCUMENTS),
         )
         return [task]
