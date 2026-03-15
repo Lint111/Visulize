@@ -302,7 +302,7 @@ def _handle_release_task(
 ) -> dict:
     queue = WorkQueue(storage)
     if permanent:
-        queue.fail(task_id, job_id, reason=reason or "Released permanently")
+        queue.fail(task_id, job_id, reason=reason or "Released permanently", permanent=True)
         return {"status": "failed", "task_id": task_id}
     else:
         queue.unclaim(task_id, job_id)
