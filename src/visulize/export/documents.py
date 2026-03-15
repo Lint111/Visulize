@@ -396,7 +396,7 @@ def _render_variant_evidence(
 
 _GENERIC_VALUES = frozenset({
     "visible", "hidden", "true", "false", "enabled", "disabled",
-    "on", "off", "yes", "no",
+    "on", "off", "yes", "no", "partially", "collapsed", "expanded",
 })
 
 _GENERIC_PARAM_PATTERNS = frozenset({
@@ -412,6 +412,16 @@ _NODE_METADATA_PARAMS = frozenset({
     "annotation", "purpose", "const a", "const b", "const alpha",
     "phys material", "custom", "texcoords", "b_default",
     "preview", "desc", "priority", "index",
+    # Frame annotation metadata that agents mix into ui_element values
+    "callout", "content", "visible", "label", "highlighted",
+    "partially", "status", "state",
+})
+
+# Additional params excluded ONLY from the Quick Reference card.
+# These are valid node properties shown in per-section tables, but too
+# generic/default-heavy for the aggregated top-settings card.
+_QR_EXTRA_EXCLUDE = frozenset({
+    "mode", "interpolation", "gradient", "position",
 })
 
 # Prefixes in param names that indicate node connections, not user settings.
@@ -454,6 +464,8 @@ def _is_quick_ref_param(param: str, val: str) -> bool:
     param_lower = param.lower().strip()
     if param_lower in _NODE_METADATA_PARAMS:
         return False
+    if param_lower in _QR_EXTRA_EXCLUDE:
+        return False
     if any(p in param_lower for p in _QR_STAT_PATTERNS):
         return False
     if any(param_lower.startswith(p) for p in _QR_CONNECTION_PREFIXES):
@@ -461,8 +473,15 @@ def _is_quick_ref_param(param: str, val: str) -> bool:
     # Reject None/empty values
     if val.lower() in ("none", "n/a", "", "(empty)"):
         return False
-    # Accept numeric values (the most common case for real settings)
+    # Accept numeric values (the most common case for real settings),
+    # but reject trivial defaults (0, 0.000, 1, 1.000) that appear on every node.
     if _QR_NUMERIC_RE.match(val):
+        try:
+            num = float(re.match(r"^-?([\d]+(?:\.[\d]+)?)", val).group(1))
+            if num in (0.0, 1.0):
+                return False
+        except (ValueError, AttributeError):
+            pass
         return True
     # Accept percentages with extra text like "106% opacity"
     if re.match(r"^[\d]+(?:\.[\d]+)?\s*%", val):
@@ -496,13 +515,19 @@ def _render_quick_reference(
     # Collect all parameter name/value pairs from high-importance variants.
     # Only include values that look like actual settings (numbers, percentages,
     # named modes) — not engine stats, node metadata, or empty values.
-    param_freq: dict[str, list[str]] = {}  # param_name -> [values]
+    param_freq: dict[str, list[str]] = {}  # normalized_key -> [values]
+    param_display: dict[str, Counter] = {}  # normalized_key -> Counter of original casings
     for section in sections:
         for vf in section.get("variant_findings", []):
             importance = vf.get("importance", 0)
             if importance < 4:
                 continue
             for ue in vf.get("ui_elements", []):
+                # Skip viewport/panel elements — their values are content
+                # descriptions, not tunable parameters.
+                etype = (ue.get("element_type") or "").lower()
+                if etype in ("viewport", "panel", "editor", "window", "view"):
+                    continue
                 for param, val in ue.get("values", {}).items():
                     val_str = str(val).strip()
                     if not val_str:
@@ -510,7 +535,10 @@ def _render_quick_reference(
                     if not _is_quick_ref_param(param, val_str):
                         continue
                     if _is_domain_relevant(param, val_str):
-                        param_freq.setdefault(param, []).append(val_str)
+                        key = param.lower().strip().replace("_", " ")
+                        param_freq.setdefault(key, []).append(val_str)
+                        # Track original casing for display
+                        param_display.setdefault(key, Counter())[param] += 1
 
     if not param_freq and not software:
         return []  # Nothing to show
@@ -520,9 +548,10 @@ def _render_quick_reference(
     if ranked:
         lines.append("| Setting | Value |")
         lines.append("|---------|-------|")
-        for param, values in ranked:
+        for key, values in ranked:
+            display_name = param_display[key].most_common(1)[0][0]
             most_common = Counter(values).most_common(1)[0][0]
-            lines.append(f"| {param} | {most_common} |")
+            lines.append(f"| {display_name} | {most_common} |")
         lines.append("")
 
     return lines
@@ -565,7 +594,12 @@ def _append_variant_evidence(
         if v["ui_elements"]:
             filtered_rows = []
             for ue in v["ui_elements"]:
+                etype = (ue.get("element_type") or "").lower()
+                if etype in ("viewport", "panel", "editor", "window", "view"):
+                    continue
                 for param, val in ue.get("values", {}).items():
+                    if param.lower().strip() in _NODE_METADATA_PARAMS:
+                        continue
                     if _is_domain_relevant(param, val):
                         filtered_rows.append(
                             f"| {ue.get('name', param)} — {param} | {val} |"
