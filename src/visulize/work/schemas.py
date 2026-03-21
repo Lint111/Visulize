@@ -775,7 +775,16 @@ RESULT_SCHEMAS: dict[str, dict] = {
         "_prompt": (
             "If your context contains 'distilled_chunks' instead of raw 'sections', "
             "use the distilled chunks as your primary input — they are pre-condensed "
-            "summaries of section groups."
+            "summaries of section groups. "
+            "CITATION FORMAT: If the context includes source_refs from multiple sources, "
+            "you MUST use IEEE citation formatting. Assign [N] citation numbers to each "
+            "unique source. Insert inline [N] references at every claim derived from a "
+            "specific source. At the end, include a References section in IEEE format. "
+            "For academic sources: Author(s), 'Title,' in *Venue*, Year, pp. X-Y. "
+            "For online sources (videos, blogs): 'Title,' Platform, Year. [Online]. "
+            "Available: URL. "
+            "If the context includes deferred_sources, include a 'Further Exploration' "
+            "section listing sources not processed in this pass."
         ),
         "status": "complete",
     },
