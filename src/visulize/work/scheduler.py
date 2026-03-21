@@ -435,6 +435,10 @@ class Scheduler:
             spawned.extend(self._try_spawn_compile_documents_from_consolidated_ops(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_OPERATIONS:
             spawned.extend(self._try_spawn_compile_documents_from_operations(job_id, tasks))
+        elif fresh.type == TaskType.SEARCH_SOURCES:
+            spawned.extend(self._try_spawn_triage(job_id, tasks, fresh))
+        elif fresh.type == TaskType.TRIAGE_SOURCES:
+            pass  # Triage results processed by research pipeline runner, not scheduler
         # Legacy paths for old work_logs
         elif fresh.type == TaskType.EXTRACT_SKILL:
             spawned.extend(self._try_spawn_abstract(job_id, tasks))
@@ -1370,5 +1374,29 @@ class Scheduler:
                 "video_meta": manifest.get("video_meta", {}),
             },
             agent_model=self._get_model_for_type(job_id, TaskType.COMPILE_DOCUMENTS),
+        )
+        return [task]
+
+    def _try_spawn_triage(self, job_id: str, tasks: list[Task], search_task: Task) -> list[Task]:
+        """Spawn TRIAGE_SOURCES after SEARCH_SOURCES completes."""
+        already_exists = any(t.type == TaskType.TRIAGE_SOURCES for t in tasks)
+        if already_exists:
+            return []
+        result = search_task.result or {}
+        candidates = result.get("candidates", [])
+        if not candidates:
+            return []
+        search_ctx = search_task.context or {}
+        task = self._queue.create_task(
+            job_id, TaskType.TRIAGE_SOURCES,
+            depends_on=[search_task.id],
+            context={
+                "candidates": candidates,
+                "topic": search_ctx.get("topic", ""),
+                "budget": search_ctx.get("budget", 10),
+                "existing_topics": search_ctx.get("existing_topics", []),
+                "knowledge_base_overlap": result.get("knowledge_base_overlap", []),
+            },
+            agent_model=self._get_model_for_type(job_id, TaskType.TRIAGE_SOURCES),
         )
         return [task]

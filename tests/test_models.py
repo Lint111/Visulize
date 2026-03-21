@@ -238,3 +238,54 @@ class TestSection:
 def test_derive_shader_math_task_type():
     assert TaskType.DERIVE_SHADER_MATH == "derive_shader_math"
     assert TaskType("derive_shader_math") == TaskType.DERIVE_SHADER_MATH
+
+
+def test_source_ref_to_dict_roundtrip():
+    from visulize.work.models import SourceRef
+    ref = SourceRef(source_id="abc123", source_type="pdf", title="Space Colonization Algorithm", url="https://example.com/paper.pdf", location="pages 12-15")
+    d = ref.to_dict()
+    assert d["source_id"] == "abc123"
+    assert d["source_type"] == "pdf"
+    restored = SourceRef.from_dict(d)
+    assert restored.title == ref.title
+    assert restored.location == ref.location
+
+def test_reference_to_dict_roundtrip():
+    from visulize.work.models import Reference
+    ref = Reference(title="Algorithmic Beauty of Plants", url=None, doi="10.1007/978-1-4613-8476-2", context="As shown by Prusinkiewicz [2]", relevance=0.95)
+    d = ref.to_dict()
+    assert d["doi"] == "10.1007/978-1-4613-8476-2"
+    assert d["relevance"] == 0.95
+    restored = Reference.from_dict(d)
+    assert restored.title == ref.title
+
+def test_section_source_ref_optional():
+    from visulize.work.models import Section
+    s = Section(index=0, start=0.0, end=30.0, transcript="hello")
+    d = s.to_dict()
+    assert d.get("source_ref") is None
+    restored = Section.from_dict(d)
+    assert restored.source_ref is None
+
+def test_section_with_source_ref():
+    from visulize.work.models import Section, SourceRef
+    ref = SourceRef("id1", "video", "Tutorial", "https://yt.com/abc", "0:05:00-0:10:00")
+    s = Section(index=0, start=0.0, end=30.0, transcript="hello", source_ref=ref)
+    d = s.to_dict()
+    assert d["source_ref"]["source_type"] == "video"
+    restored = Section.from_dict(d)
+    assert restored.source_ref.title == "Tutorial"
+
+def test_job_deferred_sources():
+    from visulize.work.models import Job
+    job = Job.create(source="tree procedural generation", options={"mode": "research", "budget": 10})
+    job.deferred_sources = [{"url": "https://example.com", "title": "Paper", "score": 0.7}]
+    d = job.to_dict()
+    assert len(d["deferred_sources"]) == 1
+    restored = Job.from_dict(d)
+    assert restored.deferred_sources[0]["title"] == "Paper"
+
+def test_task_type_search_and_triage():
+    from visulize.work.models import TaskType
+    assert TaskType.SEARCH_SOURCES == "search_sources"
+    assert TaskType.TRIAGE_SOURCES == "triage_sources"

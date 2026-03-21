@@ -41,6 +41,8 @@ class TaskType(StrEnum):
     EXTRACT_CODE_BLOCKS = "extract_code_blocks"
     EXTRACT_EQUATIONS = "extract_equations"
     DERIVE_SHADER_MATH = "derive_shader_math"
+    SEARCH_SOURCES = "search_sources"
+    TRIAGE_SOURCES = "triage_sources"
 
 
 class TaskStatus(StrEnum):
@@ -65,6 +67,7 @@ class Job:
     updated_at: str
     error: str | None = None
     highres_chunks: dict | None = None
+    deferred_sources: list[dict] | None = None
 
     @classmethod
     def create(cls, source: str, options: dict | None = None) -> Job:
@@ -96,6 +99,7 @@ class Job:
             "updated_at": self.updated_at,
             "error": self.error,
             "highres_chunks": self.highres_chunks,
+            "deferred_sources": self.deferred_sources,
         }
 
     @classmethod
@@ -110,6 +114,63 @@ class Job:
             updated_at=d["updated_at"],
             error=d.get("error"),
             highres_chunks=d.get("highres_chunks"),
+            deferred_sources=d.get("deferred_sources"),
+        )
+
+
+@dataclass
+class SourceRef:
+    source_id: str
+    source_type: str  # "video" | "pdf" | "web" | "text"
+    title: str
+    url: str | None
+    location: str  # "pages 12-15" | "0:23:45-0:27:30" | "section 3"
+
+    def to_dict(self) -> dict:
+        return {
+            "source_id": self.source_id,
+            "source_type": self.source_type,
+            "title": self.title,
+            "url": self.url,
+            "location": self.location,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> SourceRef:
+        return cls(
+            source_id=d["source_id"],
+            source_type=d["source_type"],
+            title=d["title"],
+            url=d.get("url"),
+            location=d.get("location", ""),
+        )
+
+
+@dataclass
+class Reference:
+    title: str
+    url: str | None
+    doi: str | None
+    context: str
+    relevance: float
+
+    def to_dict(self) -> dict:
+        return {
+            "title": self.title,
+            "url": self.url,
+            "doi": self.doi,
+            "context": self.context,
+            "relevance": self.relevance,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Reference:
+        return cls(
+            title=d["title"],
+            url=d.get("url"),
+            doi=d.get("doi"),
+            context=d.get("context", ""),
+            relevance=d.get("relevance", 0.0),
         )
 
 
@@ -120,6 +181,7 @@ class Section:
     end: float
     transcript: str
     keyframe_paths: list[str] = field(default_factory=list)
+    source_ref: SourceRef | None = None
 
     @property
     def duration(self) -> float:
@@ -132,6 +194,7 @@ class Section:
             "end": self.end,
             "transcript": self.transcript,
             "keyframe_paths": self.keyframe_paths,
+            "source_ref": self.source_ref.to_dict() if self.source_ref else None,
         }
 
     @classmethod
@@ -142,6 +205,7 @@ class Section:
             end=d["end"],
             transcript=d["transcript"],
             keyframe_paths=d.get("keyframe_paths", []),
+            source_ref=SourceRef.from_dict(d["source_ref"]) if d.get("source_ref") else None,
         )
 
 

@@ -617,6 +617,57 @@ async def submit_video(
 
 
 @mcp.tool()
+async def submit_job(
+    source: str,
+    mode: str = "auto",
+    budget: int = 10,
+    options: dict | None = None,
+    preset: str | None = None,
+) -> dict:
+    """Start processing any source -- video, PDF, web page, text, or research topic.
+
+    Args:
+        source: URL, file path, or topic string for research mode.
+        mode: "auto" (detect), "video", "research". Auto: URLs/files normalize, plain strings -> research.
+        budget: For research -- max sources to process (default 10).
+        options: Optional whisper_model, max_frames, chunk_seconds, scene_threshold.
+        preset: Quality preset -- "fast", "default", "detailed", "ultra".
+    """
+    from visulize.config import resolve_options
+    from visulize.pipeline.normalizers import detect_source_type
+
+    storage = _get_storage()
+    if mode == "auto":
+        source_type = detect_source_type(source)
+        if source_type == "topic":
+            mode = "research"
+        elif source_type == "video":
+            mode = "video"
+        else:
+            mode = "direct"
+    resolved = resolve_options(options, preset)
+    resolved["mode"] = mode
+    resolved["budget"] = budget
+    job = Job.create(source=source, options=resolved)
+    storage.save_job(job)
+    loop = asyncio.get_event_loop()
+    if mode == "video":
+        from visulize.pipeline.runner import run_progressive_pipeline
+
+        future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
+    elif mode == "research":
+        from visulize.pipeline.research_runner import start_research_pipeline
+
+        future = loop.run_in_executor(_executor, start_research_pipeline, job.id, storage)
+    else:
+        from visulize.pipeline.research_runner import run_direct_normalize
+
+        future = loop.run_in_executor(_executor, run_direct_normalize, job.id, storage)
+    _registry.register_pipeline(job.id, future)
+    return {"job_id": job.id, "mode": mode, "status": "started"}
+
+
+@mcp.tool()
 async def get_job_status(job_id: str) -> dict:
     """Check video processing progress.
 

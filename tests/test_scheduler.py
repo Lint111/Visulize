@@ -2387,3 +2387,83 @@ class TestDeriveShaderMath:
         from visulize.config import resolve_options
         opts = resolve_options(preset="fast")
         assert "derive_shader_math" in opts["skip_stages"]
+
+
+class TestSearchTriageFlow:
+    def _setup(self, tmp_path):
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="test.mp4")
+        store.save_job(job)
+        queue = WorkQueue(store)
+        scheduler = Scheduler(queue, store)
+        queue.set_scheduler(scheduler)
+        return store, job, queue, scheduler
+
+    def test_search_sources_spawns_triage(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        search = queue.create_task(
+            job.id, TaskType.SEARCH_SOURCES,
+            context={
+                "topic": "procedural generation",
+                "budget": 5,
+                "existing_topics": ["noise"],
+            },
+        )
+        queue.claim(search.id, job.id)
+        new = _submit_and_collect(queue, store, search.id, job.id, result={
+            "candidates": [
+                {"url": "https://example.com/a", "title": "Paper A", "relevance": 0.9},
+                {"url": "https://example.com/b", "title": "Paper B", "relevance": 0.7},
+            ],
+            "knowledge_base_overlap": ["noise"],
+        })
+        assert len(new) == 1
+        triage = new[0]
+        assert triage.type == TaskType.TRIAGE_SOURCES
+        assert triage.context["candidates"] == [
+            {"url": "https://example.com/a", "title": "Paper A", "relevance": 0.9},
+            {"url": "https://example.com/b", "title": "Paper B", "relevance": 0.7},
+        ]
+        assert triage.context["topic"] == "procedural generation"
+        assert triage.context["budget"] == 5
+        assert triage.context["existing_topics"] == ["noise"]
+        assert triage.context["knowledge_base_overlap"] == ["noise"]
+        assert search.id in triage.depends_on
+
+    def test_search_sources_no_candidates_skips_triage(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        search = queue.create_task(
+            job.id, TaskType.SEARCH_SOURCES,
+            context={"topic": "nothing"},
+        )
+        queue.claim(search.id, job.id)
+        new = _submit_and_collect(queue, store, search.id, job.id, result={
+            "candidates": [],
+        })
+        assert len(new) == 0
+
+    def test_search_sources_no_duplicate_triage(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        # Create an existing triage task
+        queue.create_task(job.id, TaskType.TRIAGE_SOURCES, context={"candidates": []})
+        search = queue.create_task(
+            job.id, TaskType.SEARCH_SOURCES,
+            context={"topic": "test"},
+        )
+        queue.claim(search.id, job.id)
+        new = _submit_and_collect(queue, store, search.id, job.id, result={
+            "candidates": [{"url": "https://example.com", "title": "X", "relevance": 1.0}],
+        })
+        assert len(new) == 0
+
+    def test_triage_sources_completion_is_noop(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        triage = queue.create_task(
+            job.id, TaskType.TRIAGE_SOURCES,
+            context={"candidates": [{"url": "https://example.com"}]},
+        )
+        queue.claim(triage.id, job.id)
+        new = _submit_and_collect(queue, store, triage.id, job.id, result={
+            "selected": [{"url": "https://example.com"}],
+        })
+        assert len(new) == 0
