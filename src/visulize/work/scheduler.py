@@ -448,8 +448,16 @@ class Scheduler:
         return spawned
 
     def _try_spawn_annotate(self, job_id: str, tasks: list[Task], section_index: int) -> list[Task]:
-        """Spawn annotate_section if both analyze + summarize are done for a section."""
+        """Spawn annotate_section when ready for a section.
+
+        For video sources: requires both analyze_frames + summarize_transcript.
+        For text-only sources (research): summarize_transcript alone is sufficient
+        when no analyze_frames task exists for the section.
+        """
         section_tasks = [t for t in tasks if t.section_index == section_index]
+        has_analyze_task = any(
+            t.type == TaskType.ANALYZE_FRAMES for t in section_tasks
+        )
         analyze_done = any(
             t.type == TaskType.ANALYZE_FRAMES and t.status == TaskStatus.COMPLETED
             for t in section_tasks
@@ -462,27 +470,34 @@ class Scheduler:
             t.type == TaskType.ANNOTATE_SECTION and t.section_index == section_index
             for t in tasks
         )
-        if analyze_done and summarize_done and not already_exists:
-            analyze_result = next(
-                t.result for t in section_tasks
-                if t.type == TaskType.ANALYZE_FRAMES and t.status == TaskStatus.COMPLETED
-            )
+        # Text-only: summarize alone is enough; video: need both
+        ready = summarize_done and (analyze_done or not has_analyze_task)
+        if ready and not already_exists:
             summarize_result = next(
                 t.result for t in section_tasks
                 if t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.status == TaskStatus.COMPLETED
             )
-            frame_paths = next(
-                t.context.get("frame_paths", []) for t in section_tasks
-                if t.type == TaskType.ANALYZE_FRAMES
-            )
-            # Apply smart frame selection from analyze result
-            analysis_data = analyze_result.get("analysis", analyze_result) if isinstance(analyze_result, dict) else {}
-            if isinstance(analysis_data, dict) and "analysis" in analysis_data and isinstance(analysis_data["analysis"], dict):
-                analysis_data = analysis_data["analysis"]
-            selected_frames = analysis_data.get("selected_frames", []) if isinstance(analysis_data, dict) else []
-            section_for_pruning = {"keyframe_paths": frame_paths}
-            pruned_section = _apply_frame_selection(section_for_pruning, selected_frames)
-            frame_paths = pruned_section["keyframe_paths"]
+            if analyze_done:
+                analyze_result = next(
+                    t.result for t in section_tasks
+                    if t.type == TaskType.ANALYZE_FRAMES and t.status == TaskStatus.COMPLETED
+                )
+                frame_paths = next(
+                    t.context.get("frame_paths", []) for t in section_tasks
+                    if t.type == TaskType.ANALYZE_FRAMES
+                )
+                # Apply smart frame selection from analyze result
+                analysis_data = analyze_result.get("analysis", analyze_result) if isinstance(analyze_result, dict) else {}
+                if isinstance(analysis_data, dict) and "analysis" in analysis_data and isinstance(analysis_data["analysis"], dict):
+                    analysis_data = analysis_data["analysis"]
+                selected_frames = analysis_data.get("selected_frames", []) if isinstance(analysis_data, dict) else []
+                section_for_pruning = {"keyframe_paths": frame_paths}
+                pruned_section = _apply_frame_selection(section_for_pruning, selected_frames)
+                frame_paths = pruned_section["keyframe_paths"]
+            else:
+                # Text-only source: no frames or analysis
+                analyze_result = {}
+                frame_paths = []
 
             dep_ids = [
                 t.id for t in section_tasks
