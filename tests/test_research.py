@@ -124,3 +124,19 @@ def test_apply_triage_result_skips_already_processed():
     to_process, deferred = rg.apply_triage_result(triage_result)
     assert len(to_process) == 1
     assert to_process[0]["url"] == "https://b.com"
+
+
+def test_research_runner_spawn_search(tmp_path):
+    from visulize.storage import Storage
+    from visulize.work.models import Job, TaskType
+    from visulize.pipeline.research_runner import start_research_pipeline
+
+    storage = Storage(data_dir=tmp_path)
+    job = Job.create(source="tree procedural generation", options={"mode": "research", "budget": 5})
+    storage.save_job(job)
+    start_research_pipeline(job.id, storage)
+    tasks = storage.load_tasks(job.id)
+    search_tasks = [t for t in tasks if t.type == TaskType.SEARCH_SOURCES]
+    assert len(search_tasks) == 1
+    assert search_tasks[0].context["topic"] == "tree procedural generation"
+    assert search_tasks[0].context["budget"] == 5
