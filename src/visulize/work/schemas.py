@@ -825,6 +825,72 @@ RESULT_SCHEMAS: dict[str, dict] = {
         ],
         "condensed_narrative": "3-5 sentences covering what this chunk teaches and the progression.",
     },
+    TaskType.SEARCH_SOURCES: {
+        "_description": "Search for relevant sources on a research topic.",
+        "_prompt": (
+            "Search the web, academic databases (Google Scholar, Semantic Scholar, arXiv), "
+            "and the existing knowledge base for sources relevant to the research topic. "
+            "Prefer long-form video content (tutorials, lectures, conference talks) and "
+            "peer-reviewed papers over blog posts or short articles. "
+            "For each candidate, assess relevance to the research topic and provide a "
+            "relevance score (0.0-1.0). Note any overlap with sources already in the "
+            "knowledge base. Return 15-30 candidates ranked by relevance."
+        ),
+        "candidates": [
+            {
+                "url": "https://example.com/source",
+                "title": "Source title",
+                "source_type": "video|paper|article|documentation|talk|course",
+                "abstract": "Brief summary of the source content",
+                "relevance_score": 0.85,
+                "relevance_reason": "Why this source is relevant to the topic",
+                "citations": 0,
+            }
+        ],
+        "search_queries_used": ["query 1", "query 2"],
+        "knowledge_base_overlap": [
+            "Existing source that overlaps with a candidate"
+        ],
+    },
+    TaskType.TRIAGE_SOURCES: {
+        "_description": "Prioritize discovered sources for processing within a budget.",
+        "_prompt": (
+            "Score each candidate source 0-1 based on four factors: "
+            "(1) relevance — how closely the source addresses the research topic, "
+            "(2) authority — author credentials, publication venue, institutional backing, "
+            "(3) citation count — higher citations indicate established importance, "
+            "(4) novelty — how much new knowledge this adds vs what is already in the knowledge base. "
+            "Primary sources (original research, official documentation) rank above secondary "
+            "sources (tutorials, summaries). Foundational works rank above derivative content. "
+            "Split candidates into prioritized (to process now) and deferred (to revisit later) "
+            "lists based on the available budget. Include a budget allocation summary."
+        ),
+        "prioritized": [
+            {
+                "url": "https://example.com/source",
+                "title": "Source title",
+                "priority": 1,
+                "score": 0.92,
+                "rationale": "Why this source was prioritized",
+                "estimated_sections": 5,
+                "overlaps_existing": False,
+            }
+        ],
+        "deferred": [
+            {
+                "url": "https://example.com/other",
+                "title": "Deferred source title",
+                "score": 0.45,
+                "rationale": "Brief assessment of the source",
+                "defer_reason": "Why this source was deferred (e.g., low novelty, redundant)",
+            }
+        ],
+        "budget_allocation": {
+            "total_budget": 10,
+            "allocated": 6,
+            "deferred": 4,
+        },
+    },
 }
 
 

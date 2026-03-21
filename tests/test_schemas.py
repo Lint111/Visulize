@@ -121,3 +121,16 @@ def test_derive_shader_math_schema():
     assert "section_index" in schema
     assert "HLSL" in schema["_prompt"]
     assert "LaTeX" in schema["_prompt"]
+
+
+def test_search_sources_schema_exists():
+    schema = RESULT_SCHEMAS[TaskType.SEARCH_SOURCES]
+    assert "candidates" in schema
+    assert "_prompt" in schema
+
+
+def test_triage_sources_schema_exists():
+    schema = RESULT_SCHEMAS[TaskType.TRIAGE_SOURCES]
+    assert "prioritized" in schema
+    assert "deferred" in schema
+    assert "_prompt" in schema
