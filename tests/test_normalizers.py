@@ -1,5 +1,7 @@
 """Tests for pipeline normalizer base module and dispatcher."""
 
+import pytest
+
 from visulize.pipeline.normalizers import detect_source_type
 from visulize.pipeline.normalizers.base import NormalizedSource
 from visulize.work.models import Section, Reference
@@ -145,3 +147,49 @@ def test_web_normalizer_html_string(tmp_path):
     assert len(result.sections) >= 1
     assert result.sections[0].source_ref.source_type == "web"
     assert result.metadata["source_type"] == "web"
+
+
+# ---------------------------------------------------------------------------
+# PDF normalizer tests
+# ---------------------------------------------------------------------------
+
+
+def test_pdf_normalizer_basic(tmp_path):
+    pytest.importorskip("fitz")
+    import fitz
+    from visulize.pipeline.normalizers.pdf_normalizer import normalize_pdf
+
+    doc = fitz.open()
+    page1 = doc.new_page()
+    page1.insert_text((72, 72), "Chapter 1: Introduction\n\nThis is the first chapter about trees.")
+    page2 = doc.new_page()
+    page2.insert_text((72, 72), "Chapter 2: Methods\n\nWe analyze branching algorithms.")
+    pdf_path = tmp_path / "test.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+
+    result = normalize_pdf(str(pdf_path), output_dir=tmp_path / "output")
+    assert len(result.sections) >= 1
+    assert result.sections[0].source_ref.source_type == "pdf"
+    assert result.metadata["source_type"] == "pdf"
+
+
+def test_pdf_normalizer_extracts_references(tmp_path):
+    pytest.importorskip("fitz")
+    import fitz
+    from visulize.pipeline.normalizers.pdf_normalizer import normalize_pdf
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 72),
+        "References\n\n"
+        "[1] A. Runions, 'Space colonization algorithm,' 2007.\n"
+        "[2] P. Prusinkiewicz, 'Algorithmic Beauty of Plants,' 1990.\n",
+    )
+    pdf_path = tmp_path / "refs.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+
+    result = normalize_pdf(str(pdf_path), output_dir=tmp_path / "output")
+    assert len(result.references) >= 1
