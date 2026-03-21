@@ -2241,3 +2241,31 @@ class TestShaderMathSkillCrossRef:
         path = compile_skill_doc(ctx, tmp_path / "output")
         text = path.read_text()
         assert "shader code" in text.lower()
+
+
+def test_build_references_section():
+    from visulize.export.documents import build_references_section
+    sources = [
+        {"source_id": "abc", "source_type": "pdf", "title": 'A. Runions, "Space colonization algorithm," 2007.', "url": None},
+        {"source_id": "def", "source_type": "video", "title": "Blender Tree Tutorial", "url": "https://youtube.com/watch?v=abc"},
+    ]
+    md = build_references_section(sources)
+    assert "[1]" in md
+    assert "[2]" in md
+    assert "Runions" in md
+    assert "[Online]" in md
+
+
+def test_build_further_exploration_section():
+    from visulize.export.documents import build_further_exploration_section
+    deferred = [
+        {"title": "Paper X", "url": "https://a.com", "score": 0.78, "defer_reason": "Below budget"},
+        {"title": "Paper Y", "url": "https://b.com", "score": 0.65, "defer_reason": "Low relevance"},
+    ]
+    discovered = [
+        {"title": "Weber & Penn 1995", "cited_by": "3 processed sources", "context": "Foundational model"},
+    ]
+    md = build_further_exploration_section(deferred, discovered)
+    assert "Further Exploration" in md
+    assert "Paper X" in md
+    assert "Weber & Penn" in md

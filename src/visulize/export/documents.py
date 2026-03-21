@@ -2240,6 +2240,59 @@ def compile_json_export(result: dict) -> dict:
     return export
 
 
+def build_references_section(sources: list[dict]) -> str:
+    """Build an IEEE-formatted References section from source metadata."""
+    if not sources:
+        return ""
+    lines = ["\n## References\n"]
+    for i, src in enumerate(sources, 1):
+        title = src.get("title", "Unknown")
+        url = src.get("url")
+        source_type = src.get("source_type", "")
+        if source_type in ("video", "web") and url:
+            lines.append(f"[{i}] {title}. [Online]. Available: {url}\n")
+        else:
+            lines.append(f"[{i}] {title}\n")
+    return "\n".join(lines)
+
+
+def build_further_exploration_section(
+    deferred: list[dict],
+    discovered_refs: list[dict] | None = None,
+) -> str:
+    """Build the Further Exploration section for knowledge.md."""
+    if not deferred and not discovered_refs:
+        return ""
+    lines = [
+        "\n## Further Exploration\n",
+        "Sources identified as relevant but not processed in this pass.",
+        "Re-submit this topic to incorporate existing results and prioritize these.\n",
+    ]
+    if deferred:
+        lines.append("### High Priority\n")
+        lines.append("| Source | Type | Score | Rationale |")
+        lines.append("|--------|------|-------|-----------|")
+        for d in sorted(deferred, key=lambda x: x.get("score", 0), reverse=True):
+            lines.append(
+                f"| {d.get('title', 'Unknown')} | {d.get('source_type', '')} "
+                f"| {d.get('score', 0):.2f} "
+                f"| {d.get('defer_reason', d.get('rationale', ''))} |"
+            )
+        lines.append("")
+    if discovered_refs:
+        lines.append("### References Discovered During Processing\n")
+        lines.append("| Source | Cited By | Context |")
+        lines.append("|--------|----------|---------|")
+        for r in discovered_refs:
+            lines.append(
+                f"| {r.get('title', 'Unknown')} "
+                f"| {r.get('cited_by', '')} "
+                f"| {r.get('context', '')} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
 def compile_documents(result: dict, export_format: str = "full") -> dict:
     """Compile export documents in the requested format.
 
