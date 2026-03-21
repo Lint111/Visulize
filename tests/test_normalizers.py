@@ -107,3 +107,41 @@ def test_text_normalizer_with_images(tmp_path):
     result = normalize_text(str(md))
     assert len(result.sections) >= 1
     assert any(len(s.keyframe_paths) > 0 for s in result.sections)
+
+
+# ---------------------------------------------------------------------------
+# Video normalizer tests
+# ---------------------------------------------------------------------------
+
+
+def test_video_normalizer_detects_type():
+    from visulize.pipeline.normalizers.video_normalizer import is_video_source
+    assert is_video_source("https://youtube.com/watch?v=abc")
+    assert is_video_source("/path/to/video.mp4")
+    assert not is_video_source("/path/to/doc.pdf")
+    assert not is_video_source("tree generation")
+
+
+# ---------------------------------------------------------------------------
+# Web normalizer tests
+# ---------------------------------------------------------------------------
+
+
+def test_web_normalizer_html_string(tmp_path):
+    from visulize.pipeline.normalizers.web_normalizer import normalize_web
+
+    html = tmp_path / "article.html"
+    html.write_text("""
+    <html><body>
+    <h1>Tree Generation Algorithms</h1>
+    <p>Space colonization is a popular method for generating realistic trees.</p>
+    <h2>L-Systems</h2>
+    <p>L-systems use formal grammars to describe plant growth patterns.</p>
+    <h2>Space Colonization</h2>
+    <p>Attraction points guide branch growth toward available space.</p>
+    </body></html>
+    """)
+    result = normalize_web(str(html), output_dir=tmp_path / "output")
+    assert len(result.sections) >= 1
+    assert result.sections[0].source_ref.source_type == "web"
+    assert result.metadata["source_type"] == "web"
