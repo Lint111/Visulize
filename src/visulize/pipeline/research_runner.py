@@ -237,26 +237,52 @@ def process_triaged_sources(
         },
     )
 
-    # Build section dicts for scheduler
-    section_dicts = [
-        {
-            "index": s.index,
-            "frame_paths": s.keyframe_paths,
-            "transcript": s.transcript,
-            "timestamp_range": [s.start, s.end],
-        }
-        for s in all_sections
-    ]
+    # Split sections into large (needs refinement) and small (direct pipeline)
+    # Threshold: sections over 3000 chars get REFINE_SCENES to break into sub-sections
+    REFINE_THRESHOLD = 3000
+    large_sections = [s for s in all_sections if len(s.transcript) > REFINE_THRESHOLD]
+    small_sections = [s for s in all_sections if len(s.transcript) <= REFINE_THRESHOLD]
 
-    # Spawn tasks — use text_only when no sections have images
-    has_images = any(s.keyframe_paths for s in all_sections)
-    created = scheduler.spawn_initial_tasks(
-        job_id, section_dicts, text_only=not has_images,
-    )
+    created = []
+
+    # Large sections → REFINE_SCENES (agent will break them into sub-sections)
+    for section in large_sections:
+        task = queue.create_task(
+            job_id,
+            TaskType.REFINE_SCENES,
+            section_index=section.index,
+            context={
+                "chunk_index": section.index,
+                "frame_paths": section.keyframe_paths,
+                "transcript": section.transcript,
+                "timestamp_range": [section.start, section.end],
+            },
+        )
+        created.append(task)
+
+    # Small sections → direct SUMMARIZE_TRANSCRIPT (+ ANALYZE_FRAMES if images)
+    if small_sections:
+        small_dicts = [
+            {
+                "index": s.index,
+                "frame_paths": s.keyframe_paths,
+                "transcript": s.transcript,
+                "timestamp_range": [s.start, s.end],
+            }
+            for s in small_sections
+        ]
+        has_images = any(s.keyframe_paths for s in small_sections)
+        created.extend(
+            scheduler.spawn_initial_tasks(
+                job_id, small_dicts, text_only=not has_images,
+            )
+        )
 
     logger.info(
-        "Research job %s: %d sections from %d sources, %d tasks spawned, %d sources failed",
-        job_id, len(all_sections), len(prioritized), len(created), len(failed_sources),
+        "Research job %s: %d sections (%d refine, %d direct) from %d sources, "
+        "%d tasks spawned, %d sources failed",
+        job_id, len(all_sections), len(large_sections), len(small_sections),
+        len(prioritized), len(created), len(failed_sources),
     )
 
     return len(created)
