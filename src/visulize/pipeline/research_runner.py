@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+import tempfile
+from pathlib import Path
+
 from visulize.storage import Storage
-from visulize.work.models import JobStatus, TaskType
+from visulize.work.models import JobStatus, Section, SourceRef, TaskType
 from visulize.work.queue import WorkQueue
 from visulize.work.scheduler import Scheduler
+
+logger = logging.getLogger("visulize.research_runner")
 
 
 def start_research_pipeline(job_id: str, storage: Storage) -> None:
@@ -98,3 +104,159 @@ def run_direct_normalize(job_id: str, storage: Storage) -> None:
         job.update_status(JobStatus.ERROR)
         job.error = str(e)
         storage.save_job(job)
+
+
+def _normalize_url(url: str, output_dir: Path) -> tuple[list[Section], dict]:
+    """Fetch and normalize a single URL into sections.
+
+    Returns (sections, metadata). Downloads PDFs to a temp file first.
+    """
+    from visulize.pipeline.normalizers import detect_source_type
+
+    detected = detect_source_type(url)
+
+    if detected == "pdf":
+        # Download PDF to temp file, then normalize
+        import urllib.request
+        suffix = ".pdf"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            urllib.request.urlretrieve(url, str(tmp_path))
+            from visulize.pipeline.normalizers.pdf_normalizer import normalize_pdf
+            result = normalize_pdf(str(tmp_path), output_dir=output_dir / "figures")
+            # Override source_ref URLs since the PDF was downloaded from a URL
+            for section in result.sections:
+                if section.source_ref:
+                    section.source_ref.url = url
+            return result.sections, result.metadata
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    else:
+        # Treat as web page (articles, docs, blog posts)
+        from visulize.pipeline.normalizers.web_normalizer import normalize_web
+        result = normalize_web(url, output_dir=output_dir / "images")
+        return result.sections, result.metadata
+
+
+def process_triaged_sources(
+    job_id: str,
+    storage: Storage,
+    prioritized: list[dict],
+    deferred: list[dict],
+) -> int:
+    """Fetch, normalize, and spawn pipeline tasks for triaged research sources.
+
+    For each prioritized source URL:
+    1. Fetch the actual content (PDF download or web scrape)
+    2. Normalize into sections with real text and images
+    3. Spawn SUMMARIZE_TRANSCRIPT (+ ANALYZE_FRAMES if images) tasks
+
+    Returns the total number of tasks spawned.
+    """
+    queue = WorkQueue(storage)
+    scheduler = Scheduler(queue, storage)
+    queue.set_scheduler(scheduler)
+
+    # Save deferred sources on job for "Further Exploration" output
+    job = storage.load_job(job_id)
+    if job:
+        job.deferred_sources = deferred
+        storage.save_job(job)
+
+    job_dir = storage.get_job_dir(job_id)
+    all_sections: list[Section] = []
+    failed_sources: list[dict] = []
+    section_offset = 0
+
+    for i, source in enumerate(prioritized):
+        url = source.get("url", "")
+        title = source.get("title", f"Source {i}")
+        source_type = source.get("source_type", "article")
+
+        logger.info(
+            "Fetching source %d/%d: %s (%s)",
+            i + 1, len(prioritized), title, url,
+        )
+
+        try:
+            source_dir = job_dir / f"source_{i}"
+            source_dir.mkdir(parents=True, exist_ok=True)
+            sections, metadata = _normalize_url(url, source_dir)
+
+            if not sections:
+                logger.warning("No sections extracted from %s", url)
+                failed_sources.append({**source, "error": "no sections extracted"})
+                continue
+
+            # Re-index sections with global offset and attach source_ref
+            for section in sections:
+                section.index = section_offset + section.index
+                if not section.source_ref:
+                    section.source_ref = SourceRef(
+                        source_id=url,
+                        source_type=source_type,
+                        title=title,
+                        url=url,
+                        location=f"section {section.index}",
+                    )
+                else:
+                    # Preserve the normalizer's source_ref but ensure title/url
+                    section.source_ref.title = title
+                    if not section.source_ref.url:
+                        section.source_ref.url = url
+
+            all_sections.extend(sections)
+            section_offset += len(sections)
+
+            logger.info(
+                "Source %d: %d sections extracted (%d with images)",
+                i + 1, len(sections),
+                sum(1 for s in sections if s.keyframe_paths),
+            )
+
+        except Exception as e:
+            logger.error("Failed to normalize %s: %s", url, e)
+            failed_sources.append({**source, "error": str(e)})
+
+    if not all_sections:
+        logger.error("No sections from any source for job %s", job_id)
+        return 0
+
+    # Save manifest with all sections
+    storage.save_manifest(
+        job_id,
+        all_sections,
+        {
+            "title": job.source if job else "Research",
+            "source_type": "research",
+            "total_sections": len(all_sections),
+            "sources_processed": len(prioritized) - len(failed_sources),
+            "sources_failed": len(failed_sources),
+            "pipeline_version": "research-v1",
+        },
+    )
+
+    # Build section dicts for scheduler
+    section_dicts = [
+        {
+            "index": s.index,
+            "frame_paths": s.keyframe_paths,
+            "transcript": s.transcript,
+            "timestamp_range": [s.start, s.end],
+        }
+        for s in all_sections
+    ]
+
+    # Spawn tasks — use text_only when no sections have images
+    has_images = any(s.keyframe_paths for s in all_sections)
+    created = scheduler.spawn_initial_tasks(
+        job_id, section_dicts, text_only=not has_images,
+    )
+
+    logger.info(
+        "Research job %s: %d sections from %d sources, %d tasks spawned, %d sources failed",
+        job_id, len(all_sections), len(prioritized), len(created), len(failed_sources),
+    )
+
+    return len(created)

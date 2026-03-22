@@ -1417,11 +1417,15 @@ class Scheduler:
         return [task]
 
     def _apply_triage_results(self, job_id: str, triage_task: Task) -> list[Task]:
-        """Store triage results on the job and spawn SUMMARIZE_TRANSCRIPT tasks for each source.
+        """Fetch, normalize, and spawn pipeline tasks for triaged sources.
 
-        Each prioritized source becomes a section with its abstract as transcript.
-        The orchestrator can later enrich these with full content via normalizers.
+        Delegates to research_runner.process_triaged_sources which:
+        1. Downloads each prioritized URL (PDF or web)
+        2. Normalizes into real sections with actual content
+        3. Spawns SUMMARIZE_TRANSCRIPT (+ ANALYZE_FRAMES) tasks
         """
+        from visulize.pipeline.research_runner import process_triaged_sources
+
         result = triage_task.result or {}
         prioritized = result.get("prioritized", [])
         deferred = result.get("deferred", [])
@@ -1429,54 +1433,14 @@ class Scheduler:
         if not prioritized:
             return []
 
-        # Save deferred sources on the job for "Further Exploration" output
-        job = self._storage.load_job(job_id)
-        if job:
-            job.deferred_sources = deferred
-            self._storage.save_job(job)
-
-        # Create a SUMMARIZE_TRANSCRIPT task per prioritized source
-        # Each source's abstract serves as initial transcript for the pipeline
-        created = []
-        for i, source in enumerate(prioritized):
-            url = source.get("url", "")
-            title = source.get("title", f"Source {i}")
-            abstract = source.get("abstract", "")
-            source_type = source.get("source_type", "article")
-            score = source.get("score", 0.0)
-            rationale = source.get("rationale", "")
-
-            transcript = (
-                f"# {title}\n\n"
-                f"Source: {url}\n"
-                f"Type: {source_type}\n"
-                f"Relevance: {score}\n\n"
-                f"## Summary\n{abstract}\n\n"
-                f"## Triage Rationale\n{rationale}\n"
-            )
-
-            task = self._queue.create_task(
-                job_id,
-                TaskType.SUMMARIZE_TRANSCRIPT,
-                section_index=i,
-                context={
-                    "transcript": transcript,
-                    "section_index": i,
-                    "timestamp_range": [0, 0],
-                    "source_ref": {
-                        "source_id": url,
-                        "source_type": source_type,
-                        "title": title,
-                        "url": url,
-                        "location": f"priority {source.get('priority', i + 1)}",
-                    },
-                },
-                agent_model=self._get_model_for_type(job_id, TaskType.SUMMARIZE_TRANSCRIPT),
-            )
-            created.append(task)
-
-        logger.info(
-            "Triage for job %s: %d sources prioritized, %d deferred, %d tasks spawned",
-            job_id, len(prioritized), len(deferred), len(created),
+        count = process_triaged_sources(
+            job_id, self._storage, prioritized, deferred,
         )
-        return created
+
+        # Return the newly created tasks so the caller knows what was spawned
+        tasks = self._storage.load_tasks(job_id)
+        return [
+            t for t in tasks
+            if t.type in (TaskType.SUMMARIZE_TRANSCRIPT, TaskType.ANALYZE_FRAMES)
+            and t.status.value == "pending"
+        ]
