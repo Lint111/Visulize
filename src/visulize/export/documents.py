@@ -203,12 +203,15 @@ def _normalize_abstract(abstract: dict) -> dict:
 
     principles = []
     for k in knowledge_list:
+        source_skills = k.get("source_skills", [])
+        if isinstance(source_skills, str):
+            source_skills = [source_skills]
         principles.append({
             "name": k.get("principle", k.get("name", "Unnamed")),
             "description": k.get("description", ""),
             "evidence": [
                 {"section_index": "?", "technique": src}
-                for src in k.get("source_skills", [])
+                for src in source_skills
             ],
             "generalized_applications": k.get("applications", []),
         })
@@ -653,7 +656,7 @@ def _strip_trailing_timestamp(title: str) -> str:
 def _heading_slug(section: dict) -> str:
     """Build a markdown anchor slug for a section heading."""
     title = _strip_trailing_timestamp(_section_title(section))
-    ts = _timestamp_label(section)
+    ts = _reference_label(section)
     full = f"{title} ({ts})" if ts else title
     return _slugify(full)
 
@@ -826,6 +829,34 @@ def _timestamp_label(section: dict) -> str:
     if len(ts) >= 2:
         return f"{_format_timestamp(ts[0])}–{_format_timestamp(ts[1])}"
     return ""
+
+
+def _reference_label(section: dict) -> str:
+    """Build a source-appropriate reference label for a section.
+
+    Dispatches on ``source_ref.source_type``:
+
+    - ``video``  → ``M:SS–M:SS`` (delegates to ``_timestamp_label``)
+    - ``web``    → ``lines N-M`` (from ``source_ref.location``)
+    - ``text``   → ``lines N-M``
+    - ``pdf``    → ``pages A-B``
+
+    Falls back to ``_timestamp_label`` when no ``source_ref`` is attached
+    (legacy jobs, unknown source types).
+    """
+    ref = section.get("source_ref")
+    if isinstance(ref, dict):
+        stype = (ref.get("source_type") or "").lower()
+        if stype == "video":
+            label = _timestamp_label(section)
+            if label:
+                return label
+            loc = ref.get("location")
+            return str(loc) if loc else ""
+        loc = ref.get("location")
+        if loc:
+            return str(loc)
+    return _timestamp_label(section)
 
 
 def _merge_techniques(section: dict, topic_index=None) -> list[str]:
@@ -1223,6 +1254,8 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                 lines.append("")
             # Evidence links — resolve section index to title
             evidence = p.get("evidence", [])
+            if isinstance(evidence, str):
+                evidence = [evidence]
             if evidence:
                 lines.append("**Evidence:**")
                 lines.append("")
@@ -1309,7 +1342,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     section = group[0]
                     idx = section.get("section_index", 0)
                     sec_title = _strip_trailing_timestamp(_section_title(section))
-                    ts_label = _timestamp_label(section)
+                    ts_label = _reference_label(section)
                     heading = f"### {sec_title}"
                     if ts_label:
                         heading += f" ({ts_label})"
@@ -1384,8 +1417,8 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     first = group[0]
                     last = group[-1]
                     first_title = _strip_trailing_timestamp(_section_title(first))
-                    first_ts = _timestamp_label(first)
-                    last_ts = _timestamp_label(last)
+                    first_ts = _reference_label(first)
+                    last_ts = _reference_label(last)
 
                     heading = f"### {first_title}"
                     if first_ts and last_ts:
@@ -1453,7 +1486,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             lines.append("")
             for section in brief_sections:
                 sec_title = _strip_trailing_timestamp(_section_title(section))
-                ts_label = _timestamp_label(section)
+                ts_label = _reference_label(section)
                 heading = f"### {sec_title}"
                 if ts_label:
                     heading += f" ({ts_label})"
@@ -1577,14 +1610,17 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
             for eq in eq_data["equations"]:
                 lines.append(f"### {eq['name']} ({sec_title})")
                 lines.append("")
-                lines.append(f"$${eq['latex']}$$")
+                rendered = _sanitize_latex_for_markdown(eq["latex"])
+                # rendered may contain newlines (multi-line $$ or code fence)
+                for rl in rendered.split("\n"):
+                    lines.append(rl)
                 lines.append("")
                 if eq["description"]:
                     lines.append(f"> {eq['description']}")
                     lines.append("")
                 variables = eq.get("variables", {})
                 if variables:
-                    var_parts = [f"${k}$ = {v}" for k, v in variables.items()]
+                    var_parts = [f"${_sanitize_inline_latex(k)}$ = {v}" for k, v in variables.items()]
                     lines.append(f"**Variables:** {', '.join(var_parts)}")
                     lines.append("")
                 if not eq["complete"]:
@@ -1748,6 +1784,196 @@ def _normalize_code_blocks(result: dict) -> dict:
         "code_blocks": normalized,
         "summary": result.get("summary", ""),
     }
+
+
+def _fix_text_underscores(latex: str) -> str:
+    r"""Replace underscores inside \text{} blocks to avoid markdown italic.
+
+    \text{left_context} → \text{left context}
+    Also handles escaped underscores: \text{left\_context} → \text{left context}
+    """
+    import re as _re
+
+    def _clean(m: "_re.Match[str]") -> str:
+        inner = m.group(1).replace("\\_", " ").replace("_", " ")
+        return f"\\text{{{inner}}}"
+
+    return _re.sub(r"\\text\{([^}]*)\}", _clean, latex)
+
+
+def _sanitize_inline_latex(latex: str) -> str:
+    """Sanitize a LaTeX fragment for use inside $...$ inline math.
+
+    Replaces characters that clash with markdown parsing.
+    """
+    latex = _fix_text_underscores(latex)
+    # Pipe chars → \vert (markdown table clash)
+    latex = latex.replace("\\|", "\\lVert ").replace("|", "\\vert ")
+    return latex
+
+
+def _algorithmic_to_pseudocode(latex: str) -> str:
+    """Convert LaTeX algorithmic environment to readable plain-text pseudocode."""
+    import re as _re
+
+    text = latex
+    # Strip environment wrappers
+    text = text.replace("\\begin{algorithmic}", "")
+    text = text.replace("\\end{algorithmic}", "")
+
+    # Convert LaTeX commands to readable pseudocode
+    text = text.replace("\\State", "")
+    text = text.replace("\\textbf{Input:}", "INPUT:")
+    text = text.replace("\\textbf{Output:}", "OUTPUT:")
+    text = text.replace("\\textbf{input:}", "INPUT:")
+    text = text.replace("\\textbf{output:}", "OUTPUT:")
+    text = text.replace("\\textbf{return}", "return")
+    text = text.replace("\\textbf{break}", "break")
+    text = text.replace("\\textbf{and}", "and")
+    text = text.replace("\\textbf{or}", "or")
+    text = text.replace("\\textbf{not}", "not")
+    text = text.replace("\\textbf{true}", "true")
+    text = text.replace("\\textbf{false}", "false")
+    text = text.replace("\\textbf{nil}", "nil")
+    text = text.replace("\\textbf{null}", "null")
+
+    # Control flow
+    text = _re.sub(r"\\While\{(.*?)\}", r"WHILE \1:", text)
+    text = text.replace("\\EndWhile", "END WHILE")
+    text = _re.sub(r"\\If\{(.*?)\}", r"IF \1:", text)
+    text = text.replace("\\EndIf", "END IF")
+    text = _re.sub(r"\\ElsIf\{(.*?)\}", r"ELSE IF \1:", text)
+    text = text.replace("\\Else", "ELSE:")
+    text = _re.sub(r"\\ForAll\{(.*?)\}", r"FOR ALL \1:", text)
+    text = _re.sub(r"\\For\{(.*?)\}", r"FOR \1:", text)
+    text = text.replace("\\EndFor", "END FOR")
+    text = _re.sub(r"\\Return\{?(.*?)\}?$", r"RETURN \1", text)
+    text = _re.sub(r"\\Comment\{([^}]*)\}", r"  // \1", text)
+
+    # Strip remaining LaTeX formatting
+    text = _re.sub(r"\\text\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\texttt\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\textbf\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\textit\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\mathbf\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\mathcal\{([^}]*)\}", r"\1", text)
+    text = _re.sub(r"\\mathrm\{([^}]*)\}", r"\1", text)
+
+    # Math symbols to unicode/ascii
+    text = text.replace("\\gets", "←")
+    text = text.replace("\\leftarrow", "←")
+    text = text.replace("\\rightarrow", "→")
+    text = text.replace("\\Rightarrow", "⇒")
+    text = text.replace("\\leq", "≤")
+    text = text.replace("\\geq", "≥")
+    text = text.replace("\\neq", "≠")
+    text = text.replace("\\times", "×")
+    text = text.replace("\\cdot", "·")
+    text = text.replace("\\infty", "∞")
+    text = text.replace("\\emptyset", "∅")
+    text = text.replace("\\in", "∈")
+    text = text.replace("\\notin", "∉")
+    text = text.replace("\\subset", "⊂")
+    text = text.replace("\\forall", "∀")
+    text = text.replace("\\exists", "∃")
+    text = text.replace("\\mid", "|")
+    text = text.replace("\\lVert ", "||")
+    text = text.replace("\\vert ", "|")
+    text = text.replace("\\quad", "  ")
+    text = text.replace("\\;", " ")
+    text = text.replace("\\,", " ")
+    text = text.replace("\\!", "")
+
+    # Math notation to readable text
+    text = _re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1)/(\2)", text)
+    text = _re.sub(r"\\sqrt\{([^}]*)\}", r"sqrt(\1)", text)
+    text = _re.sub(r"\\hat\{([^}]*)\}", r"\1̂", text)
+    text = _re.sub(r"\\bar\{([^}]*)\}", r"\1̄", text)
+    text = _re.sub(r"\\tilde\{([^}]*)\}", r"\1̃", text)
+    text = _re.sub(r"\\vec\{([^}]*)\}", r"\1⃗", text)
+    text = _re.sub(r"\\dot\{([^}]*)\}", r"\1̇", text)
+    text = _re.sub(r"\\sum_\{([^}]*)\}", r"Σ_{\1}", text)
+    text = text.replace("\\sum", "Σ")
+    text = text.replace("\\prod", "Π")
+    text = text.replace("\\ldots", "...")
+    text = text.replace("\\cdots", "...")
+    text = text.replace("\\dots", "...")
+    text = text.replace("\\alpha", "α")
+    text = text.replace("\\beta", "β")
+    text = text.replace("\\gamma", "γ")
+    text = text.replace("\\delta", "δ")
+    text = text.replace("\\epsilon", "ε")
+    text = text.replace("\\varepsilon", "ε")
+    text = text.replace("\\theta", "θ")
+    text = text.replace("\\lambda", "λ")
+    text = text.replace("\\mu", "μ")
+    text = text.replace("\\nu", "ν")
+    text = text.replace("\\pi", "π")
+    text = text.replace("\\rho", "ρ")
+    text = text.replace("\\sigma", "σ")
+    text = text.replace("\\tau", "τ")
+    text = text.replace("\\phi", "φ")
+    text = text.replace("\\varphi", "φ")
+    text = text.replace("\\psi", "ψ")
+    text = text.replace("\\omega", "ω")
+    text = text.replace("\\Omega", "Ω")
+    text = text.replace("\\Delta", "Δ")
+    text = text.replace("\\Sigma", "Σ")
+    text = text.replace("\\ell", "ℓ")
+
+    # Clean up remaining LaTeX artifacts
+    text = _re.sub(r"\$([^$]*)\$", r"\1", text)  # strip inline $...$
+    text = text.replace("\\\\", "")  # line breaks
+    text = text.replace("\\{", "{")
+    text = text.replace("\\}", "}")
+    text = _re.sub(r"_\{([^}]*)\}", r"_\1", text)  # _{sub} → _sub
+    text = _re.sub(r"\^\{([^}]*)\}", r"^\1", text)  # ^{sup} → ^sup
+    text = text.replace("\\", "")  # any remaining backslashes
+
+    # Clean up whitespace
+    result_lines = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped:
+            result_lines.append(stripped)
+    return "\n".join(result_lines)
+
+
+def _sanitize_latex_for_markdown(latex: str) -> str:
+    """Sanitize LaTeX and wrap for markdown rendering.
+
+    Returns one or more lines ready to append. Strategy:
+    - \\begin{algorithmic} → code fence (KaTeX doesn't support it)
+    - \\begin{aligned/cases/pmatrix} → display $$ with $$ on own lines
+    - Pipes → \\lvert/\\rvert (markdown table clash)
+    - Underscores in \\text{} → spaces
+    - Everything else → single-line $$
+    """
+    import re as _re
+
+    # Algorithmic environments: KaTeX can't render → convert to readable pseudocode
+    if "\\State" in latex or "\\While" in latex or "\\For" in latex:
+        return "```\n" + _algorithmic_to_pseudocode(latex) + "\n```"
+
+    # Fix underscores in \text{} blocks
+    latex = _fix_text_underscores(latex)
+
+    # Replace bare pipes used for norms: ||x|| → \lVert x \rVert, |x| → \lvert x \rvert
+    # But preserve \mid (set-builder notation)
+    latex = latex.replace("\\|", "\\lVert ")
+    # Replace remaining bare | with \vert (avoid markdown table parsing)
+    latex = _re.sub(r'(?<!\\)(?<!\|)\|(?!\|)', r'\\vert ', latex)
+
+    # Multi-line: if contains \n, use $$ on separate lines
+    if "\n" in latex:
+        return f"$$\n{latex}\n$$"
+
+    # Display block for environments KaTeX supports
+    if "\\begin{" in latex:
+        return f"$$\n{latex}\n$$"
+
+    # Single-line display math
+    return f"$${latex}$$"
 
 
 def _normalize_equations(result: dict) -> dict:
@@ -2041,7 +2267,7 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
         for section in sections:
             idx = section.get("section_index", 0)
             sec_title = _strip_trailing_timestamp(_section_title(section))
-            ts_label = _timestamp_label(section)
+            ts_label = _reference_label(section)
             label = sec_title
             if ts_label:
                 label += f" ({ts_label})"
@@ -2165,7 +2391,7 @@ def compile_compact_doc(result: dict) -> str:
         lines.append("")
         for section in sections:
             sec_title = _section_title(section)
-            ts = _timestamp_label(section)
+            ts = _reference_label(section)
             heading = sec_title
             if ts:
                 heading += f" ({ts})"

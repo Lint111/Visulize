@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import logging
 import re
 from pathlib import Path
 
@@ -10,11 +12,14 @@ import fitz  # PyMuPDF
 from visulize.pipeline.normalizers.base import NormalizedSource
 from visulize.work.models import Reference, Section, SourceRef
 
-# Heading patterns: "Chapter N: Title", "N. Title", "N.N Title", all-caps lines (>=4 words)
+logger = logging.getLogger("visulize.pdf_normalizer")
+
+# Heading patterns: "Chapter N: Title", "N. Title", "N.N Title", "N TITLE", all-caps lines
 _HEADING_RE = re.compile(
     r"^(?:"
     r"(?:Chapter|CHAPTER)\s+\d+[.:]\s*.+"  # Chapter 1: Introduction
     r"|(?:\d+\.)+\s+[A-Z].+"  # 1. Introduction / 1.1 Background
+    r"|\d{1,2}(?:\.\d+)*[ \t]+[A-Z][A-Za-z].{2,}"  # 1 Introduction / 4.1 The Curved Stem
     r"|[A-Z][A-Z\s]{10,}$"  # ALL CAPS HEADING (min 10 chars)
     r")",
     re.MULTILINE,
@@ -38,6 +43,77 @@ def _extract_text(doc: fitz.Document) -> list[tuple[int, str]]:
     return [(i, page.get_text()) for i, page in enumerate(doc)]
 
 
+def _correct_image_orientation(
+    image_bytes: bytes,
+    page: fitz.Page,
+    xref: int,
+) -> bytes:
+    """Apply the PDF page transformation matrix to correct image orientation.
+
+    PDFs store images in their native orientation and use a CTM to display
+    them correctly. extract_image() returns raw bytes without applying the
+    transform, so images can appear rotated or flipped.
+    """
+    try:
+        from PIL import Image
+
+        rects = page.get_image_rects(xref, transform=True)
+        if not rects:
+            return image_bytes
+
+        transform = rects[0][1]  # fitz.Matrix for the image placement
+        # Detect rotation from the matrix components
+        # Matrix: [a, b, c, d, e, f] where (a,b) and (c,d) are axis vectors
+        a, b, c, d = transform.a, transform.b, transform.c, transform.d
+
+        rotation = None
+        flip_h = False
+        flip_v = False
+
+        # Check for rotation (approximate, handles common 90-degree multiples)
+        import math
+        angle = math.degrees(math.atan2(b, a))
+        # Normalize to 0-360
+        angle = angle % 360
+
+        if 80 < angle < 100:
+            rotation = Image.Transpose.ROTATE_270
+        elif 170 < angle < 190:
+            rotation = Image.Transpose.ROTATE_180
+        elif 260 < angle < 280:
+            rotation = Image.Transpose.ROTATE_90
+
+        # Check for flips via determinant sign
+        det = a * d - b * c
+        if det < 0:
+            flip_h = True
+
+        # Also check if d is negative (vertical flip without rotation)
+        if abs(b) < 0.1 and abs(c) < 0.1 and d < 0:
+            flip_v = True
+            flip_h = False
+
+        if rotation is None and not flip_h and not flip_v:
+            return image_bytes
+
+        img = Image.open(io.BytesIO(image_bytes))
+        if rotation is not None:
+            img = img.transpose(rotation)
+        if flip_h:
+            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if flip_v:
+            img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+        buf = io.BytesIO()
+        fmt = img.format or "PNG"
+        img.save(buf, format=fmt)
+        return buf.getvalue()
+
+    except Exception as e:
+        logger.debug("Could not correct image orientation: %s", e)
+        return image_bytes
+
+
 def _extract_images(
     doc: fitz.Document,
     output_dir: Path,
@@ -46,6 +122,7 @@ def _extract_images(
 
     Returns a mapping of page_index -> list of saved image paths.
     Skips images smaller than _MIN_IMAGE_DIM in either dimension.
+    Applies PDF transformation matrix to correct orientation.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     images_by_page: dict[int, list[str]] = {}
@@ -66,8 +143,10 @@ def _extract_images(
             if width < _MIN_IMAGE_DIM or height < _MIN_IMAGE_DIM:
                 continue
 
-            ext = base_image.get("ext", "png")
             image_bytes = base_image["image"]
+            image_bytes = _correct_image_orientation(image_bytes, page, xref)
+
+            ext = base_image.get("ext", "png")
             filename = f"page{page_idx + 1}_img{img_idx + 1}.{ext}"
             image_path = output_dir / filename
             image_path.write_bytes(image_bytes)

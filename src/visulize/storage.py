@@ -289,12 +289,28 @@ class Storage:
         if manifest is None:
             return
         job_dir = self._resolve_job_dir(job_id) or self.get_job_dir(job_id)
+
+        # Preserve source_ref from the prior manifest when the caller did not
+        # supply one — the enrichment pipeline strips it otherwise, which
+        # breaks per-source-type reference labeling at export time.
+        prior_refs: dict[int, dict] = {}
+        for sec in manifest.get("sections", []) or []:
+            idx = sec.get("index", sec.get("section_index"))
+            ref = sec.get("source_ref")
+            if idx is not None and ref:
+                prior_refs[idx] = ref
+
         # Convert absolute keyframe paths to job-dir-relative for portability
         for sec in sections:
             paths = sec.get("keyframe_paths", [])
             sec["keyframe_paths"] = [
                 self._make_relative(p, job_dir) for p in paths
             ]
+            if not sec.get("source_ref"):
+                idx = sec.get("section_index", sec.get("index"))
+                if idx in prior_refs:
+                    sec["source_ref"] = prior_refs[idx]
+
         manifest["sections"] = sections
         self._atomic_write(job_dir / "manifest.json", json.dumps(manifest, indent=2))
 

@@ -79,6 +79,29 @@ def _validate_path_in_data_dir(path: str | Path) -> Path:
     return resolved
 
 
+def _auto_title(source: str, mode: str) -> str:
+    """Generate a human-readable title from the source string."""
+    if mode == "research":
+        # Truncate long research topics
+        title = source.strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        return title
+    if mode == "video":
+        # Use filename or last URL segment
+        from pathlib import PurePosixPath
+        if source.startswith(("http://", "https://")):
+            path = PurePosixPath(source.split("?")[0].split("#")[0])
+            return path.stem or source[:80]
+        return Path(source).stem
+    # direct mode: PDF/web/text
+    if source.startswith(("http://", "https://")):
+        from pathlib import PurePosixPath
+        path = PurePosixPath(source.split("?")[0].split("#")[0])
+        return path.stem or source[:80]
+    return Path(source).stem
+
+
 # --- Handler Logic (testable without MCP transport) ---
 
 
@@ -90,6 +113,7 @@ def _handle_get_job_status(job_id: str, storage: Storage) -> dict:
     counts = queue.get_counts(job_id)
     result = {
         "job_id": job.id,
+        "title": job.title,
         "status": str(job.status),
         "progress": job.progress,
         "error": job.error,
@@ -105,6 +129,7 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
     return [
         {
             "job_id": j.id,
+            "title": j.title,
             "source": j.source,
             "status": str(j.status),
             "progress": j.progress,
@@ -600,8 +625,10 @@ async def submit_video(
 
     storage = _get_storage()
     resolved = resolve_options(options, preset)
-    job = Job.create(source=url_or_path, options=resolved)
+    title = _auto_title(url_or_path, "video")
+    job = Job.create(source=url_or_path, options=resolved, title=title)
     storage.save_job(job)
+    storage.set_job_label(job.id, title)
     loop = asyncio.get_event_loop()
     # Always use progressive pipeline — downloads low-res first for fast
     # transcription, then fetches high-res chunks progressively.
@@ -609,11 +636,11 @@ async def submit_video(
     future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
     _registry.register_pipeline(job.id, future)
     logger.info(
-        "Submitted job %s: %s (preset=%s, chunk_seconds=%s, max_frames=%s)",
-        job.id, url_or_path,
+        "Submitted job %s (%s): %s (preset=%s, chunk_seconds=%s, max_frames=%s)",
+        job.id, title, url_or_path,
         preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
     )
-    return {"job_id": job.id, "status": "downloading"}
+    return {"job_id": job.id, "title": title, "status": "downloading"}
 
 
 @mcp.tool()
@@ -623,6 +650,7 @@ async def submit_job(
     budget: int = 10,
     options: dict | None = None,
     preset: str | None = None,
+    title: str | None = None,
 ) -> dict:
     """Start processing any source -- video, PDF, web page, text, or research topic.
 
@@ -632,6 +660,7 @@ async def submit_job(
         budget: For research -- max sources to process (default 10).
         options: Optional whisper_model, max_frames, chunk_seconds, scene_threshold.
         preset: Quality preset -- "fast", "default", "detailed", "ultra".
+        title: Human-readable job name. Auto-generated from source if omitted.
     """
     from visulize.config import resolve_options
     from visulize.pipeline.normalizers import detect_source_type
@@ -648,8 +677,16 @@ async def submit_job(
     resolved = resolve_options(options, preset)
     resolved["mode"] = mode
     resolved["budget"] = budget
-    job = Job.create(source=source, options=resolved)
+
+    # Auto-generate title if not provided
+    if title is None:
+        title = _auto_title(source, mode)
+
+    job = Job.create(source=source, options=resolved, title=title)
     storage.save_job(job)
+
+    # Label the directory with a readable slug
+    storage.set_job_label(job.id, title)
     loop = asyncio.get_event_loop()
     if mode == "video":
         from visulize.pipeline.runner import run_progressive_pipeline
@@ -664,7 +701,7 @@ async def submit_job(
 
         future = loop.run_in_executor(_executor, run_direct_normalize, job.id, storage)
     _registry.register_pipeline(job.id, future)
-    return {"job_id": job.id, "mode": mode, "status": "started"}
+    return {"job_id": job.id, "title": title, "mode": mode, "status": "started"}
 
 
 @mcp.tool()
@@ -1067,7 +1104,7 @@ async def search_knowledge(
         return {"total": 0, "page": page, "page_size": page_size, "results": [],
                 "note": "No completed jobs found with exported artifacts."}
 
-    return _search(
+    result = _search(
         query,
         job_dirs=job_dirs,
         corpus=corpus,
@@ -1076,6 +1113,33 @@ async def search_knowledge(
         page_size=page_size,
         synthesis_dir=storage.synthesis_dir,
     )
+
+    # Inject agent guidance into normal search responses (not rewrite_requested)
+    if "rewrite_requested" not in result:
+        has_synthesis = any(
+            r.get("source_type") == "synthesis" for r in result.get("results", [])
+        )
+        result["_agent_guidance"] = {
+            "tiers": (
+                "Results are ranked by tier: synthesis (4.0, consolidated + corrected) → "
+                "structured (3.0, topic index match) → tag_fuzzy (2.0) → fulltext (1.0). "
+                "Prefer synthesis-tier results — they incorporate corrections from prior usage."
+            ),
+            "after_use": (
+                "After completing your task using this knowledge, call submit_feedback() "
+                "with your original query, which chunks were useful (relevance), "
+                "any errors or outdated info you found (corrections), and new insights "
+                "from combining sources (synthesis). This improves results for future queries."
+            ),
+            "verbose_hint": (
+                "Set verbose=true to get full chunk content inline. "
+                "Without verbose, use file + start_line/end_line to read content directly."
+                if not verbose else None
+            ),
+            "has_synthesis": has_synthesis,
+        }
+
+    return result
 
 
 @mcp.tool()
@@ -1141,6 +1205,13 @@ async def submit_feedback(
         "processed": False,
     }
 
+    _feedback_guidance = (
+        "Good feedback: mark which chunks you actually used (relevance), "
+        "flag outdated info like deprecated APIs or renamed tools (corrections), "
+        "and share insights from combining multiple sources (synthesis). "
+        "Even partial feedback helps — any field is better than none."
+    )
+
     # Find matching synthesis doc
     existing_topics = storage.list_synthesis_topics()
     match = find_matching_topic(query, existing_topics)
@@ -1155,7 +1226,11 @@ async def submit_feedback(
             if query not in meta.get("source_queries", []):
                 meta.setdefault("source_queries", []).append(query)
             storage.save_synthesis_meta(slug, meta)
-        return {"status": "feedback_recorded", "topic_slug": slug, "topic": match.get("topic", "")}
+        return {
+            "status": "feedback_recorded", "topic_slug": slug,
+            "topic": match.get("topic", ""),
+            "_agent_guidance": _feedback_guidance,
+        }
 
     # Check merge candidate
     merge_target = should_merge(query, existing_topics)
@@ -1169,7 +1244,11 @@ async def submit_feedback(
             if query not in meta.get("source_queries", []):
                 meta.setdefault("source_queries", []).append(query)
             storage.save_synthesis_meta(slug, meta)
-        return {"status": "feedback_merged", "topic_slug": slug, "topic": merge_target.get("topic", "")}
+        return {
+            "status": "feedback_merged", "topic_slug": slug,
+            "topic": merge_target.get("topic", ""),
+            "_agent_guidance": _feedback_guidance,
+        }
 
     # No match — create new synthesis topic
     slug = slugify(query)
@@ -1205,7 +1284,10 @@ async def submit_feedback(
     # Build search index for the stub
     _build_synthesis_search_index(storage, slug, query)
 
-    return {"status": "topic_created", "topic_slug": slug, "topic": query}
+    return {
+        "status": "topic_created", "topic_slug": slug, "topic": query,
+        "_agent_guidance": _feedback_guidance,
+    }
 
 
 @mcp.tool()

@@ -39,8 +39,8 @@ def find_matching_topic(
 ) -> dict | None:
     """Match query against topics list.
 
-    Each topic dict should have at minimum a ``"name"`` key and optionally
-    a ``"source_queries"`` list of strings.
+    Each topic dict should have a ``"topic"`` key (the topic name) and
+    optionally a ``"source_queries"`` list of strings.
 
     Matching order:
     1. Check source_queries for bidirectional containment (immediate return).
@@ -61,7 +61,8 @@ def find_matching_topic(
     best: dict | None = None
     best_score = 0.0
     for topic in topics:
-        name_tokens = _tokenize(topic["name"])
+        topic_name = topic.get("topic") or topic.get("name", "")
+        name_tokens = _tokenize(topic_name)
         score = _jaccard(q_tokens, name_tokens)
         if score >= jaccard_threshold and score > best_score:
             best_score = score
@@ -72,23 +73,25 @@ def find_matching_topic(
 
 def should_merge(
     new_topic: str,
-    existing: list[str],
+    existing: list[dict],
     *,
     merge_threshold: float = 0.6,
-) -> str | None:
+) -> dict | None:
     """Check if new topic should merge into an existing one via Jaccard.
 
-    Returns the best matching existing topic name, or None if no match
-    exceeds *merge_threshold*.
+    *existing* is a list of topic meta dicts (with ``"topic"`` and ``"slug"`` keys).
+    Returns the best matching topic dict, or None if no match exceeds
+    *merge_threshold*.
     """
     new_tokens = _tokenize(new_topic)
-    best_name: str | None = None
+    best: dict | None = None
     best_score = 0.0
 
-    for name in existing:
-        score = _jaccard(new_tokens, _tokenize(name))
+    for topic in existing:
+        topic_name = topic.get("topic") or topic.get("name", "")
+        score = _jaccard(new_tokens, _tokenize(topic_name))
         if score >= merge_threshold and score > best_score:
             best_score = score
-            best_name = name
+            best = topic
 
-    return best_name
+    return best

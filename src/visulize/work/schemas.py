@@ -226,17 +226,24 @@ RESULT_SCHEMAS: dict[str, dict] = {
         "summary": "Brief description of code patterns in this section",
     },
     TaskType.EXTRACT_EQUATIONS: {
-        "_description": "Extract mathematical formulas from flagged frames and render as LaTeX.",
+        "_description": "Extract mathematical formulas from frames or text and render as LaTeX.",
         "_prompt": (
-            "You are extracting mathematical equations visible in video frames. "
-            "For each flagged frame: "
-            "1. Read the equation/formula visible in the frame. "
-            "2. Render it in standard LaTeX notation (\\frac, \\sum, \\nabla, etc.). "
+            "You are extracting mathematical equations, formulas, algorithms, and "
+            "mathematical derivations. Sources may be video frames OR text transcripts. "
+            "For each equation found: "
+            "1. If from a frame: read the equation/formula visible in the image. "
+            "   If from text: parse the mathematical notation from the transcript. "
+            "2. Render in standard LaTeX notation (\\frac, \\sum, \\nabla, etc.). "
             "3. Name the equation and describe what it represents. "
             "4. List all variables with their meanings. "
             "5. Mark incomplete equations as complete=false. "
+            "6. For algorithms/pseudocode, render using \\begin{algorithm} or "
+            "   \\begin{algorithmic} environments with \\State, \\If, \\For, etc. "
             "For handwritten equations, transcribe carefully. "
-            "Use display math style (suitable for $$ delimiters)."
+            "Use display math style (suitable for $$ delimiters). "
+            "TEXT SOURCE: When 'transcript' is provided and 'flagged_frames' is empty, "
+            "extract ALL mathematical content from the text — equations, inequalities, "
+            "recurrences, complexity bounds, algorithm pseudocode, and formal definitions."
         ),
         "equations": [
             {
@@ -256,13 +263,22 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Be extremely concise. The 'text' field must be 2-3 SHORT sentences (max 50 words total). "
             "key_points: 3-5 bullet points, each under 15 words. No filler phrases like "
             "'The instructor explains that' or 'This section covers'. "
-            "Lead with the technique or concept, not the speaker's actions."
+            "Lead with the technique or concept, not the speaker's actions. "
+            "MATH & ALGORITHM DETECTION: Scan the transcript text for mathematical "
+            "equations, formulas, algorithms, or pseudocode. Set contains_equations=true "
+            "if ANY of the following appear: inline/display math notation, variable "
+            "definitions with formulas, algorithm steps, complexity analysis, or "
+            "mathematical derivations. Set equation_topics to a short list of what "
+            "the math covers (e.g. ['L-system growth function', 'branch angle distribution']). "
+            "If no math content, set contains_equations=false and equation_topics=[]."
         ),
         "summary": {
             "text": "2-3 sentence summary of this section (max 50 words)",
             "key_points": ["Key point 1 (under 15 words)", "Key point 2"],
             "timestamp_range": [0.0, 30.0],
         },
+        "contains_equations": False,
+        "equation_topics": ["Topic of equation or algorithm found in text"],
     },
     TaskType.ANNOTATE_SECTION: {
         "_description": "Combine analysis + summary into annotated section data.",

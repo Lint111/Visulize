@@ -227,7 +227,10 @@ def transcribe_local(video_path: Path, model_size: str = "base") -> dict:
     """Transcribe video audio using faster-whisper (local)."""
     from faster_whisper import WhisperModel
     import ctranslate2
-    cuda_ok = "cuda" in ctranslate2.get_supported_compute_types("cuda") if hasattr(ctranslate2, "get_supported_compute_types") else False
+    try:
+        cuda_ok = bool(ctranslate2.get_supported_compute_types("cuda")) if hasattr(ctranslate2, "get_supported_compute_types") else False
+    except Exception:
+        cuda_ok = False
     device = "cuda" if cuda_ok else "cpu"
     compute = "float16" if cuda_ok else "int8"
     logger.info("Transcribing with whisper model=%s device=%s: %s", model_size, device, video_path)

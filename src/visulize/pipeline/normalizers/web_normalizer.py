@@ -40,46 +40,72 @@ def _extract_text(html: str) -> str:
     return result or ""
 
 
-def _split_sections(text: str) -> list[tuple[str, str]]:
-    """Split extracted text into ``(heading, body)`` pairs.
+def _line_at(text: str, offset: int) -> int:
+    if offset <= 0:
+        return 1
+    return text.count("\n", 0, offset) + 1
+
+
+def _split_sections(text: str) -> list[tuple[str, str, int, int]]:
+    """Split extracted text into ``(heading, body, start_line, end_line)`` tuples.
 
     First tries splitting on markdown-style headings (trafilatura can
-    produce them).  Falls back to paragraph-group chunking at
-    ~``_CHUNK_SIZE`` characters.
+    produce them). Falls back to paragraph-group chunking.
+    Line numbers are 1-indexed and tracked against the full extracted text.
     """
     matches = list(_HEADING_RE.finditer(text))
     if matches:
-        sections: list[tuple[str, str]] = []
+        sections: list[tuple[str, str, int, int]] = []
         preamble = text[: matches[0].start()].strip()
         if preamble:
-            sections.append(("", preamble))
+            sections.append(
+                ("", preamble, 1, max(1, _line_at(text, matches[0].start()) - 1))
+            )
         for i, match in enumerate(matches):
             heading = match.group(2).strip()
-            start = match.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            body = text[start:end].strip()
-            sections.append((heading, body))
+            body_start = match.end()
+            body_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            body = text[body_start:body_end].strip()
+            start_line = _line_at(text, match.start())
+            end_line = _line_at(text, max(body_start, body_end - 1))
+            sections.append((heading, body, start_line, end_line))
         return sections
 
-    # No headings — split into paragraph groups up to _CHUNK_SIZE chars.
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-    if not paragraphs:
-        return [("", text.strip())] if text.strip() else []
+    # Paragraph-group chunking; track line numbers via running offset.
+    paragraphs = [p for p in text.split("\n\n")]
+    if not any(p.strip() for p in paragraphs):
+        stripped = text.strip()
+        return [("", stripped, 1, max(1, text.count("\n") + 1))] if stripped else []
 
     sections = []
     current_chunk: list[str] = []
     current_len = 0
+    chunk_start_offset: int | None = None
+    cursor = 0  # offset into original text
 
     for para in paragraphs:
+        para_offset = cursor
+        cursor += len(para) + 2  # account for the "\n\n" separator
+        if not para.strip():
+            continue
         if current_len + len(para) > _CHUNK_SIZE and current_chunk:
-            sections.append(("", "\n\n".join(current_chunk)))
+            body = "\n\n".join(current_chunk).strip()
+            start_line = _line_at(text, chunk_start_offset or 0)
+            end_line = _line_at(text, max(0, para_offset - 1))
+            sections.append(("", body, start_line, end_line))
             current_chunk = []
             current_len = 0
+            chunk_start_offset = None
+        if chunk_start_offset is None:
+            chunk_start_offset = para_offset
         current_chunk.append(para)
         current_len += len(para)
 
     if current_chunk:
-        sections.append(("", "\n\n".join(current_chunk)))
+        body = "\n\n".join(current_chunk).strip()
+        start_line = _line_at(text, chunk_start_offset or 0)
+        end_line = _line_at(text, max(0, len(text) - 1))
+        sections.append(("", body, start_line, end_line))
 
     return sections
 
@@ -103,7 +129,7 @@ def normalize_web(
 
     # Derive a title from the first heading, the source URL, or the filename.
     title = next(
-        (heading for heading, _ in raw_sections if heading),
+        (heading for heading, _body, _s, _e in raw_sections if heading),
         os.path.basename(source_id) if not is_url else source_id,
     )
 
@@ -117,20 +143,23 @@ def normalize_web(
         Path(output_dir).mkdir(parents=True, exist_ok=True)
 
     sections: list[Section] = []
-    for i, (heading, body) in enumerate(raw_sections):
+    for i, (heading, body, start_line, end_line) in enumerate(raw_sections):
         transcript = f"{heading}\n\n{body}".strip() if heading else body
+        location = (
+            f"lines {start_line}-{end_line}" if end_line > start_line else f"line {start_line}"
+        )
         sections.append(
             Section(
                 index=i,
-                start=float(i),
-                end=float(i + 1),
+                start=float(start_line),
+                end=float(end_line),
                 transcript=transcript,
                 source_ref=SourceRef(
                     source_id=short_id,
                     source_type="web",
                     title=title,
                     url=source if is_url else None,
-                    location=f"section {i}",
+                    location=location,
                 ),
             )
         )

@@ -114,9 +114,30 @@ class Scheduler:
         self._storage = storage
 
     def _build_sections_data(
-        self, annotate_tasks: list[Task], include_timestamp: bool = False,
+        self,
+        annotate_tasks: list[Task],
+        include_timestamp: bool = False,
+        job_id: str | None = None,
     ) -> list[dict]:
-        """Build sections_data list from completed annotate_section tasks."""
+        """Build sections_data list from completed annotate_section tasks.
+
+        When ``job_id`` is provided, each entry is enriched with the
+        ``source_ref`` from the job manifest so downstream export can
+        format references appropriately for the source type (video
+        timestamps vs. article line numbers vs. PDF pages).
+        """
+        source_refs_by_index: dict[int, dict] = {}
+        if job_id is not None:
+            try:
+                manifest = self._storage.load_manifest(job_id) or {}
+                for sec in manifest.get("sections", []) or []:
+                    idx = sec.get("index", sec.get("section_index"))
+                    ref = sec.get("source_ref")
+                    if idx is not None and ref:
+                        source_refs_by_index[idx] = ref
+            except Exception:  # manifest optional; don't break scheduling
+                pass
+
         sections = []
         for at in sorted(annotate_tasks, key=lambda t: t.section_index or 0):
             entry = {
@@ -126,6 +147,8 @@ class Scheduler:
                 "summary": at.context.get("summary"),
                 "annotations": at.result,
             }
+            if at.section_index in source_refs_by_index:
+                entry["source_ref"] = source_refs_by_index[at.section_index]
             if include_timestamp:
                 summary = at.context.get("summary")
                 if isinstance(summary, dict):
@@ -408,6 +431,8 @@ class Scheduler:
                 spawned.extend(self._try_spawn_node_graph_analysis(job_id, tasks, fresh))
                 spawned.extend(self._try_spawn_code_block_analysis(job_id, tasks, fresh))
                 spawned.extend(self._try_spawn_equation_extraction(job_id, tasks, fresh))
+            elif fresh.type == TaskType.SUMMARIZE_TRANSCRIPT:
+                spawned.extend(self._try_spawn_text_equation_extraction(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
             spawned.extend(self._try_spawn_generate_variants(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_extract_section_operations(job_id, tasks, fresh))
@@ -689,6 +714,40 @@ class Scheduler:
         )
         return [task]
 
+    def _try_spawn_text_equation_extraction(
+        self, job_id: str, tasks: list[Task], completed_task: Task
+    ) -> list[Task]:
+        """Spawn extract_equations when summarize_transcript flags equations in text."""
+        if self._should_skip_stage(job_id, "extract_equations"):
+            return []
+        result = completed_task.result or {}
+        if not result.get("contains_equations"):
+            return []
+
+        already_exists = any(
+            t.type == TaskType.EXTRACT_EQUATIONS
+            and t.section_index == completed_task.section_index
+            for t in tasks
+        )
+        if already_exists:
+            return []
+
+        equation_topics = result.get("equation_topics", [])
+        task = self._queue.create_task(
+            job_id, TaskType.EXTRACT_EQUATIONS,
+            section_index=completed_task.section_index,
+            depends_on=[completed_task.id],
+            context={
+                "flagged_frames": [],
+                "section_index": completed_task.section_index,
+                "transcript": completed_task.context.get("transcript", ""),
+                "section_topic": ", ".join(equation_topics) if equation_topics else "",
+                "source": "text",
+            },
+            agent_model=self._get_model_for_type(job_id, TaskType.EXTRACT_EQUATIONS),
+        )
+        return [task]
+
     def _try_spawn_generate_variants(
         self, job_id: str, tasks: list[Task], completed_annotate: Task
     ) -> list[Task]:
@@ -835,7 +894,7 @@ class Scheduler:
         already_compiling = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
 
         if all_done and not already_consolidating and not already_compiling:
-            sections_data = self._build_sections_data(annotate_tasks)
+            sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
 
             # Update manifest with enriched section data now that all
             # sections have been analyzed, summarized, and annotated.
@@ -910,7 +969,7 @@ class Scheduler:
         if len(annotate_tasks) > 20 and not already_distilling:
             return self._spawn_distill_chunks(job_id, tasks, annotate_tasks, ct_task)
 
-        sections_data = self._build_sections_data(annotate_tasks)
+        sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
         sections_data = self._enrich_sections(sections_data, tasks)
         sections_data = [_trim_section(s, TaskType.COMPILE_SUMMARY) for s in sections_data]
 
@@ -951,7 +1010,7 @@ class Scheduler:
         created = []
         for chunk_idx, (start, end) in enumerate(groups):
             chunk_tasks = sorted_annotate[start:end + 1]
-            sections_data = self._build_sections_data(chunk_tasks)
+            sections_data = self._build_sections_data(chunk_tasks, job_id=job_id)
             sections_data = self._enrich_sections(sections_data, tasks)
             sections_data = [_trim_section(s, TaskType.DISTILL_CHUNK) for s in sections_data]
 
@@ -1056,7 +1115,7 @@ class Scheduler:
                 t for t in tasks
                 if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
             ]
-            sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True)
+            sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True, job_id=job_id)
             sections_data = self._enrich_sections(sections_data, tasks)
             sections_data = [_trim_section(s, TaskType.EXTRACT_KNOWLEDGE) for s in sections_data]
             context["sections"] = sections_data
@@ -1097,7 +1156,7 @@ class Scheduler:
             t for t in tasks
             if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
         ]
-        sections_data = self._build_sections_data(annotate_tasks)
+        sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
 
         task = self._queue.create_task(
             job_id, TaskType.EXTRACT_OPERATIONS,
@@ -1155,7 +1214,7 @@ class Scheduler:
                 t for t in tasks
                 if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
             ]
-            sections_data = self._build_sections_data(annotate_tasks)
+            sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
             sections_data = self._enrich_sections(sections_data, tasks)
             sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
             context["sections"] = sections_data
@@ -1303,7 +1362,7 @@ class Scheduler:
                 t for t in tasks
                 if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
             ]
-            sections_data = self._build_sections_data(annotate_tasks)
+            sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
             sections_data = self._enrich_sections(sections_data, tasks)
             sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
             context["sections"] = sections_data
@@ -1333,7 +1392,7 @@ class Scheduler:
             t for t in tasks
             if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
         ]
-        sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True)
+        sections_data = self._build_sections_data(annotate_tasks, include_timestamp=True, job_id=job_id)
 
         manifest = self._storage.load_manifest(job_id) or {}
         task = self._queue.create_task(
@@ -1373,7 +1432,7 @@ class Scheduler:
             t for t in tasks
             if t.type == TaskType.ANNOTATE_SECTION and t.status == TaskStatus.COMPLETED
         ]
-        sections_data = self._build_sections_data(annotate_tasks)
+        sections_data = self._build_sections_data(annotate_tasks, job_id=job_id)
         sections_data = self._enrich_sections(sections_data, tasks)
         sections_data = [_trim_section(s, TaskType.COMPILE_DOCUMENTS) for s in sections_data]
 

@@ -68,9 +68,10 @@ class Job:
     error: str | None = None
     highres_chunks: dict | None = None
     deferred_sources: list[dict] | None = None
+    title: str | None = None
 
     @classmethod
-    def create(cls, source: str, options: dict | None = None) -> Job:
+    def create(cls, source: str, options: dict | None = None, title: str | None = None) -> Job:
         now = _now_iso()
         return cls(
             id=uuid.uuid4().hex[:12],
@@ -80,6 +81,7 @@ class Job:
             options=options or {},
             created_at=now,
             updated_at=now,
+            title=title,
         )
 
     def update_status(self, status: JobStatus, progress: float | None = None) -> None:
@@ -100,6 +102,7 @@ class Job:
             "error": self.error,
             "highres_chunks": self.highres_chunks,
             "deferred_sources": self.deferred_sources,
+            "title": self.title,
         }
 
     @classmethod
@@ -115,6 +118,7 @@ class Job:
             error=d.get("error"),
             highres_chunks=d.get("highres_chunks"),
             deferred_sources=d.get("deferred_sources"),
+            title=d.get("title"),
         )
 
 
