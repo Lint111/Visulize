@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import logging
@@ -15,6 +16,13 @@ from mcp.server.fastmcp import FastMCP
 from visulize.storage import Storage
 from visulize.work.models import Job, JobStatus, TaskType, TaskStatus
 from visulize.work.queue import WorkQueue
+from visulize.work.executor import (
+    BACKEND_NAMES,
+    DEFAULT_CONCURRENCY,
+    DEFAULT_TIMEOUT_SECONDS,
+    JobAutoRunner,
+    make_backend,
+)
 from visulize.pipeline.annotate import draw_annotations
 from visulize.pipeline.ocr import extract_text
 from visulize.export.summary import compile_summary
@@ -121,7 +129,83 @@ def _handle_get_job_status(job_id: str, storage: Storage) -> dict:
     }
     if job.highres_chunks is not None:
         result["highres_chunks"] = job.highres_chunks
+    runner = _auto_runners.get(job_id)
+    if runner is not None:
+        result["auto_execute"] = runner.stats.to_dict()
     return result
+
+
+# --- Built-in executor (server runs its own tasks) ---
+
+_auto_runners: dict[str, JobAutoRunner] = {}
+_auto_runners_lock = threading.Lock()
+
+
+def _handle_start_auto_runner(
+    job_id: str,
+    storage: Storage,
+    executor: str,
+    model: str | None = None,
+    concurrency: int | None = None,
+    timeout: float | None = None,
+    *,
+    start_thread: bool = True,
+) -> dict:
+    """Start (or report) the in-process runner that executes this job's tasks."""
+    job = storage.load_job(job_id)
+    if job is None:
+        return {"error": f"Job {job_id} not found"}
+    with _auto_runners_lock:
+        existing = _auto_runners.get(job_id)
+        if existing is not None and existing.running:
+            return {"job_id": job_id, "already_running": True, **existing.stats.to_dict()}
+        try:
+            backend = make_backend(executor, model)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        runner = JobAutoRunner(
+            job_id,
+            storage,
+            backend,
+            _get_job_lock(job_id),
+            concurrency=concurrency or DEFAULT_CONCURRENCY,
+            timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
+            pipeline_done=lambda: not _registry.is_pipeline_active(job_id),
+            on_complete=lambda jid: _handle_export_artifacts(jid, storage).get("files"),
+        )
+        _auto_runners[job_id] = runner
+    if start_thread:
+        threading.Thread(target=runner.run, name=f"auto-runner-{job_id}", daemon=True).start()
+    logger.info("Auto-execute started for job %s with %s (model=%s)", job_id, executor, model)
+    return {"job_id": job_id, "already_running": False, **runner.stats.to_dict()}
+
+
+def _handle_stop_auto_runner(job_id: str) -> dict:
+    runner = _auto_runners.get(job_id)
+    if runner is None:
+        return {"job_id": job_id, "stopped": False, "reason": "no auto-runner for this job"}
+    runner.stop()
+    return {"job_id": job_id, "stopped": True, **runner.stats.to_dict()}
+
+
+def _start_auto_runner_from_options(job_id: str, storage: Storage, options: dict) -> dict | None:
+    executor = options.get("auto_execute")
+    if not executor:
+        return None
+    return _handle_start_auto_runner(
+        job_id, storage, executor,
+        model=options.get("executor_model"),
+        concurrency=options.get("executor_concurrency"),
+        timeout=options.get("executor_timeout"),
+    )
+
+
+def _stop_all_auto_runners() -> None:
+    for runner in list(_auto_runners.values()):
+        runner.stop()
+
+
+atexit.register(_stop_all_auto_runners)
 
 
 def _handle_list_jobs(storage: Storage) -> list[dict]:
@@ -618,6 +702,10 @@ async def submit_video(
         url_or_path: YouTube URL or local video file path.
         options: Optional dict with whisper_model, max_frames, chunk_seconds,
                  scene_threshold.  Overrides preset and env defaults.
+                 Set auto_execute="claude"|"codex" to have the server run every
+                 task itself (optional executor_model, executor_concurrency,
+                 executor_timeout); then only get_job_status/export_artifacts
+                 are needed.  Env: VISULIZE_AUTO_EXECUTE.
         preset: Named quality preset — "fast", "default", "detailed", or "ultra".
                 Merged on top of environment defaults, overridden by explicit options.
     """
@@ -640,7 +728,11 @@ async def submit_video(
         job.id, title, url_or_path,
         preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
     )
-    return {"job_id": job.id, "title": title, "status": "downloading"}
+    response = {"job_id": job.id, "title": title, "status": "downloading"}
+    auto = _start_auto_runner_from_options(job.id, storage, resolved)
+    if auto is not None:
+        response["auto_execute"] = auto
+    return response
 
 
 @mcp.tool()
@@ -659,6 +751,7 @@ async def submit_job(
         mode: "auto" (detect), "video", "research". Auto: URLs/files normalize, plain strings -> research.
         budget: For research -- max sources to process (default 10).
         options: Optional whisper_model, max_frames, chunk_seconds, scene_threshold.
+                 auto_execute="claude"|"codex" makes the server run every task itself.
         preset: Quality preset -- "fast", "default", "detailed", "ultra".
         title: Human-readable job name. Auto-generated from source if omitted.
     """
@@ -701,7 +794,48 @@ async def submit_job(
 
         future = loop.run_in_executor(_executor, run_direct_normalize, job.id, storage)
     _registry.register_pipeline(job.id, future)
-    return {"job_id": job.id, "title": title, "mode": mode, "status": "started"}
+    response = {"job_id": job.id, "title": title, "mode": mode, "status": "started"}
+    auto = _start_auto_runner_from_options(job.id, storage, resolved)
+    if auto is not None:
+        response["auto_execute"] = auto
+    return response
+
+
+@mcp.tool()
+async def run_job(
+    job_id: str,
+    executor: str = "claude",
+    model: str = "",
+    concurrency: int = DEFAULT_CONCURRENCY,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict:
+    """Have the server execute this job's tasks itself, without an outside agent.
+
+    Each ready task is sent to a headless CLI (claude -p or codex exec) with its
+    schema prompt and context; the JSON result is validated and submitted, and
+    the cascade spawns the next stage.  Runs in the background until the job is
+    finished; check progress with get_job_status (field auto_execute).  Use it
+    to resume an existing job or one submitted without auto_execute.
+
+    Args:
+        job_id: Job to run.
+        executor: "claude" or "codex".
+        model: Model override for the CLI (job option models.<task_type> still wins).
+        concurrency: Tasks run in parallel.
+        timeout_seconds: Per-task CLI timeout.
+    """
+    if executor not in BACKEND_NAMES:
+        return {"error": f"Unknown executor {executor!r}. Available: {', '.join(BACKEND_NAMES)}"}
+    return _handle_start_auto_runner(
+        job_id, _get_storage(), executor, model or None, concurrency, timeout_seconds,
+    )
+
+
+@mcp.tool()
+async def stop_run(job_id: str) -> dict:
+    """Stop the server's built-in executor for a job; running CLI calls are killed
+    and their tasks return to pending so an agent (or run_job) can pick them up."""
+    return _handle_stop_auto_runner(job_id)
 
 
 @mcp.tool()
@@ -1338,6 +1472,7 @@ async def cancel_job(job_id: str) -> dict:
         job_id: The job ID to cancel.
     """
     result = _registry.cancel_job(job_id)
+    result["auto_execute"] = _handle_stop_auto_runner(job_id)
     # Mark the job as errored
     storage = _get_storage()
     job = storage.load_job(job_id)

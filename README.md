@@ -88,13 +88,27 @@ submit_result("task_id", "job_id", {...})    # submit completed work
 export_artifacts("job_id")                   # generate final documents
 ```
 
+Or let the server run every task itself (no claim/submit round trips):
+
+```
+submit_video("https://youtube.com/watch?v=...", options={"auto_execute": "claude"})
+get_job_status("job_id")   # auto_execute.state -> "completed", auto_execute.artifacts -> file paths
+```
+
+The built-in executor sends each ready task (schema `_prompt` + context + frame images) to a
+headless CLI -- `claude -p` or `codex exec` -- validates the JSON it returns, submits it, and
+lets the cascade spawn the next stage. When the last task completes it exports the artifacts.
+`run_job(job_id, executor="codex")` starts it on an existing or half-finished job;
+`stop_run(job_id)` stops it and returns its claims to the queue. Outside agents can still
+claim tasks alongside it.
+
 ### Run tests
 
 ```bash
 pytest tests/ -x -q
 ```
 
-## MCP Tools (28)
+## MCP Tools (30)
 
 | Tool | Description |
 |------|-------------|
@@ -105,6 +119,8 @@ pytest tests/ -x -q
 | `cancel_job` | Cancel a running pipeline |
 | `server_health` | Check server uptime and active pipelines |
 | `resume_pipeline` | Resume a failed pipeline from the last completed stage |
+| `run_job` | Server executes the job's tasks itself via `claude -p` or `codex exec` |
+| `stop_run` | Stop the built-in executor; claims return to pending |
 | **Task Management** | |
 | `poll_work` | Get pending tasks with satisfied dependencies |
 | `claim_task` | Claim a single task for processing |
@@ -180,6 +196,10 @@ Each stage auto-spawns the next when its dependencies complete. Failed tasks aut
 | `VISULIZE_EXPORT_FORMAT` | `full` | Export format (full/compact/json) |
 | `VISULIZE_MAX_RETRIES` | `2` | Task retry attempts |
 | `VISULIZE_STRICT_VALIDATION` | `false` | Reject invalid results |
+| `VISULIZE_AUTO_EXECUTE` | unset | `claude` or `codex`: server runs every new job's tasks itself |
+| `VISULIZE_EXECUTOR_MODEL` | CLI default | Model passed to the executor CLI |
+| `VISULIZE_EXECUTOR_CONCURRENCY` | `4` | Tasks executed in parallel per job |
+| `VISULIZE_EXECUTOR_TIMEOUT` | `900` | Per-task CLI timeout (seconds) |
 
 ### Per-Job Options
 
@@ -195,6 +215,10 @@ Pass via `submit_video(url, options={...})`:
 | `max_retries` | `2` | Auto-retry attempts for failed tasks |
 | `strict_validation` | `false` | Reject results with missing required fields |
 | `export_format` | `full` | Output format: "full", "compact", "json" |
+| `auto_execute` | unset | `"claude"` or `"codex"`: built-in executor runs all tasks |
+| `executor_model` | CLI default | Executor model (`models.<task_type>` overrides per type) |
+| `executor_concurrency` | `4` | Parallel executor calls |
+| `executor_timeout` | `900` | Per-task CLI timeout (seconds) |
 
 ## Output Format
 

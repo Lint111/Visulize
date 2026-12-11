@@ -17,6 +17,8 @@ uv run python -m visulize  # start MCP server (stdio transport)
 
 MCP server with async work queue. Background thread pool handles download/transcribe/segment/extract. Agent consumes tasks via poll/claim/submit cycle. Cascading dependencies auto-spawn downstream tasks through a 10-stage pipeline.
 
+Built-in executor (`work/executor.py`): with `auto_execute="claude"|"codex"` (job option, env `VISULIZE_AUTO_EXECUTE`, or the `run_job` tool) a `JobAutoRunner` thread runs that same poll/claim/submit cycle in-process — each task becomes a prompt from its schema + context, goes to `claude -p` / `codex exec`, the JSON is validated and submitted (invalid results go through `fail` and retry), and the job's artifacts are exported when the last task completes.
+
 ### Pipeline stages (in dependency order)
 
 ```
@@ -29,7 +31,8 @@ refine_scenes → analyze_frames + summarize_transcript → annotate_section
 
 | File | Purpose |
 |------|---------|
-| `src/visulize/server.py` | 26 MCP tools, thread pool, per-job locking |
+| `src/visulize/server.py` | MCP tools, thread pool, per-job locking, auto-runner registry |
+| `src/visulize/work/executor.py` | Built-in executor: prompt build, claude/codex backends, JobAutoRunner |
 | `src/visulize/storage.py` | Flat-file JSON with atomic writes, JSON error recovery |
 | `src/visulize/work/queue.py` | Task CRUD, state transitions, batch ops |
 | `src/visulize/work/scheduler.py` | Dependency graph, cascading task spawning |
@@ -50,6 +53,8 @@ yt-dlp, faster-whisper, PySceneDetect, OpenCV, Pillow, EasyOCR, FFmpeg (system)
 |-------------|---------|---------|
 | `VISULIZE_DATA_DIR` | `./data` | Job data directory |
 | `VISULIZE_MAX_WORKERS` | `8` | Background pipeline threads |
+| `VISULIZE_AUTO_EXECUTE` | unset | `claude`/`codex`: server executes tasks itself |
+| `VISULIZE_EXECUTOR_MODEL` / `_CONCURRENCY` / `_TIMEOUT` | CLI default / `4` / `900` | Executor tuning |
 
 ## Tests
 

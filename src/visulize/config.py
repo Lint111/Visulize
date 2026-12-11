@@ -71,6 +71,11 @@ _ENV_MAP: dict[str, tuple[str, type]] = {
     "VISULIZE_MAX_VARIANTS_PER_SECTION": ("max_variants_per_section", int),
     "VISULIZE_MODELS": ("models", _parse_json),
     "VISULIZE_SKIP_STAGES": ("skip_stages", _parse_csv),
+    # Built-in executor: "claude" or "codex" runs every task in-process (unset = outside agents)
+    "VISULIZE_AUTO_EXECUTE": ("auto_execute", str),
+    "VISULIZE_EXECUTOR_MODEL": ("executor_model", str),
+    "VISULIZE_EXECUTOR_CONCURRENCY": ("executor_concurrency", int),
+    "VISULIZE_EXECUTOR_TIMEOUT": ("executor_timeout", float),
 }
 
 

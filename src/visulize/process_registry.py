@@ -41,6 +41,11 @@ class ProcessRegistry:
             self._futures[job_id] = future
             future.add_done_callback(lambda f: self._on_pipeline_done(job_id))
 
+    def is_pipeline_active(self, job_id: str) -> bool:
+        """True while the job's background pipeline future is still registered."""
+        with self._lock:
+            return job_id in self._futures
+
     def add_on_done_hook(self, hook) -> None:
         """Register a callback(job_id) invoked when a pipeline future completes."""
         self._on_done_hooks.append(hook)
