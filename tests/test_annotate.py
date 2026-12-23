@@ -57,3 +57,18 @@ class TestNormalizeAnnotations:
 
     def test_empty_list(self):
         assert normalize_annotations([], width=1920, height=1080) == []
+
+
+def test_mixed_int_and_fraction_coords_are_normalized():
+    anns = [{"type": "highlight", "x": 0, "y": 0.5, "w": 1, "h": 0.25}]
+    assert normalize_annotations(anns, width=200, height=100)[0] | {} == {
+        "type": "highlight", "x": 0, "y": 50, "w": 200, "h": 25}
+
+
+def test_float_pixel_coords_draw_without_error(tmp_path):
+    import cv2
+    frame_path = tmp_path / "frame.png"
+    cv2.imwrite(str(frame_path), np.zeros((100, 100, 3), dtype=np.uint8))
+    anns = [{"type": "highlight", "x": 10.6, "y": "20", "w": 30.2, "h": 40.0},
+            {"type": "arrow", "x1": 1.5, "y1": 2.5, "x2": 50.0, "y2": 60.0, "label": 7}]
+    assert draw_annotations(frame_path, anns).exists()
