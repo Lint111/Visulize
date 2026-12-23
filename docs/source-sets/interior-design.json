@@ -1,0 +1,443 @@
+{
+  "topic": "Interior and space design: ship interiors, architecture, interior design, set dressing and composition",
+  "purpose": "Source set for an independent interior/set-dressing skill via Visulize",
+  "verified": "2026-12-12: titles, channels, lengths and dates from yt-dlp metadata",
+  "categories": {
+    "ship_interiors": "Ship and habitat interiors: deck plans, crew flow, human factors, film ship sets",
+    "architecture": "Architectural theory applied to game spaces: organization, sequence, modularity",
+    "interior_principles": "Interior-design principles: scale, proportion, balance, focal points, space planning",
+    "set_dressing": "Set dressing and props: placement, clutter, supporting assets, trims and kits",
+    "composition_story": "Spatial composition, cinematography, lighting and environmental storytelling"
+  },
+  "sources": [
+    {
+      "url": "https://www.youtube.com/watch?v=sQDFpKG0cP8",
+      "title": "Concept Design: Spaceship Interior - Part 1",
+      "channel": "Arkanthor Artist_&_Maker (Arkanthor)",
+      "minutes": 9.2,
+      "upload_date": "20171226",
+      "category": "ship_interiors",
+      "priority": 1,
+      "why": "Narrated interior concept with sketches and floor plans reused later in the series.",
+      "views": 3373
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=5k6fqcW8v-8",
+      "title": "Spaceship Interior - Concept Art livestream (part 2)",
+      "channel": "Arkanthor Artist_&_Maker (Arkanthor)",
+      "minutes": 31.5,
+      "upload_date": "20180102",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "Continues part 1: a lived-in ship interior in exaggerated perspective.",
+      "views": 345
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=NH9KCbICR44",
+      "title": "Starship Design (and Mapping) Part 1",
+      "channel": "Joe Sweeney",
+      "minutes": 13.8,
+      "upload_date": "20101226",
+      "category": "ship_interiors",
+      "priority": 1,
+      "why": "Deck-plan mapping of a small scout ship: room allocation on a plan.",
+      "views": 15880
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=43frcIAI01k",
+      "title": "Starship Bridge Designs Reveal a Lot About a Faction",
+      "channel": "Generation Tech",
+      "minutes": 14.5,
+      "upload_date": "20260721",
+      "category": "ship_interiors",
+      "priority": 1,
+      "why": "Carried over from the ship set: bridge interiors as faction storytelling.",
+      "views": 144573
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=KDDEem041Xk",
+      "title": "Industrial Design for Outer Space",
+      "channel": "VICE",
+      "minutes": 6.7,
+      "upload_date": "20120526",
+      "category": "ship_interiors",
+      "priority": 1,
+      "why": "Why spacecraft interiors are hard: furniture and fittings under long confinement.",
+      "views": 80920
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=_f1yVBAQPTA",
+      "title": "Thought Leader Series: Designing for Human Performance",
+      "channel": "Space Center Houston",
+      "minutes": 81.4,
+      "upload_date": "20200306",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "Human-factors engineering for spacecraft crews.",
+      "views": 347
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=nnlTuN-0lDI",
+      "title": "What exactly are Space Architects? They design Human Focused Space Habitability, Life Support, an...",
+      "channel": "Private Air Media",
+      "minutes": 41.4,
+      "upload_date": "20250109",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "Space architecture: habitability, life support, habitation design.",
+      "views": 127
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Xunq0plW6qg",
+      "title": "NSF Live: Designing Space Habitats w/ NASA Engineers - Intrepid Museum",
+      "channel": "NASASpaceflight",
+      "minutes": 125.9,
+      "upload_date": "20220522",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "Deep-space habitat design for long-duration crews.",
+      "views": 44092
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=UBew0PVtaus",
+      "title": "Why Alien’s NOSTROMO Feels Like An Old Bomber Plane | Making Alien",
+      "channel": "CinemaTyler",
+      "minutes": 14.0,
+      "upload_date": "20230421",
+      "category": "ship_interiors",
+      "priority": 1,
+      "why": "Film ship interior read through real aircraft interiors: the lived-in industrial look.",
+      "views": 676282
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=hhU9BUDTs2o",
+      "title": "Behind The Scenes of ALIEN's Spooky Set Design | Making Alien",
+      "channel": "CinemaTyler",
+      "minutes": 12.4,
+      "upload_date": "20230526",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "How the Nostromo sets were built and dressed.",
+      "views": 441360
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=iQWHPbVSMms",
+      "title": "The Satire Hidden in ALIEN's Production Design | Making Alien",
+      "channel": "CinemaTyler",
+      "minutes": 16.3,
+      "upload_date": "20230623",
+      "category": "ship_interiors",
+      "priority": 3,
+      "why": "Production design carrying theme (corporate satire) through interiors.",
+      "views": 399649
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Iw9nnNlC6EU",
+      "title": "Alien Isolation - A Light and Game Design Analysis",
+      "channel": "Light and Game Design",
+      "minutes": 28.4,
+      "upload_date": "20250402",
+      "category": "ship_interiors",
+      "priority": 2,
+      "why": "Playable retro-futurist station interiors: lighting serving gameplay.",
+      "views": 390
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=XW7KvppTspc",
+      "title": "Level Design Workshop: Architecture in Level Design",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 22.1,
+      "upload_date": "20171115",
+      "category": "architecture",
+      "priority": 1,
+      "why": "GDC 2016 (Claire Hosking): architectural design to set mood and depth in levels.",
+      "views": 84466
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=HuKkrfHDHeM",
+      "title": "Architectural theory for level designers",
+      "channel": "Chris Totten",
+      "minutes": 84.2,
+      "upload_date": "20200406",
+      "category": "architecture",
+      "priority": 1,
+      "why": "Spatial size, shadow, shape and other architectural principles for level design.",
+      "views": 3133
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Sco0iou_q1E",
+      "title": "An Architectural Approach to Level Design: Creating an Art Theory for Game Worlds (and So Can You!)",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 29.0,
+      "upload_date": "20200622",
+      "category": "architecture",
+      "priority": 2,
+      "why": "GDC 2018 (Totten): an art theory for game worlds drawn from architecture.",
+      "views": 23826
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=NPP9okr65yQ",
+      "title": "The Only 5 Ways to Organize a Building [Form, Space, and Order]",
+      "channel": "Stewart Hicks",
+      "minutes": 10.2,
+      "upload_date": "20210415",
+      "category": "architecture",
+      "priority": 1,
+      "why": "Ching's plan organizations: centralized, linear, radial, clustered, grid.",
+      "views": 109815
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=G2VmzrLeRqo",
+      "title": "7: Modularity in Architecture for Games",
+      "channel": "CGCrucible",
+      "minutes": 67.2,
+      "upload_date": "20251106",
+      "category": "architecture",
+      "priority": 2,
+      "why": "Modular architecture as it applies to building game spaces.",
+      "views": 60708
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=RIsLDFD8E7s",
+      "title": "Conversing with Players Spatial Composition - Level Design",
+      "channel": "Level Design Lobby",
+      "minutes": 44.4,
+      "upload_date": "20230912",
+      "category": "architecture",
+      "priority": 1,
+      "why": "Spatial composition as communication with the player.",
+      "views": 8953
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=P4uPwhSqW8Q",
+      "title": "\"Everything I learned about Level Design, I Learned from Disneyland\" Scott Rogers, Walt Disney",
+      "channel": "GameDesignCon",
+      "minutes": 59.5,
+      "upload_date": "20121108",
+      "category": "architecture",
+      "priority": 1,
+      "why": "Scott Rogers: theme-park design (weenies, sightlines, pacing) for levels.",
+      "views": 32732
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=xlgjS0ZaXSM",
+      "title": "Fallout 4's Modular Level Design",
+      "channel": "TM 13",
+      "minutes": 62.0,
+      "upload_date": "20170303",
+      "category": "architecture",
+      "priority": 2,
+      "why": "Bethesda's modular kits and the iterative level process.",
+      "views": 235
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=WWXsmnlmADc",
+      "title": "Interior Design and Environment Art: Mastering Space, Mastering Place",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 61.0,
+      "upload_date": "20161112",
+      "category": "interior_principles",
+      "priority": 1,
+      "why": "GDC (Dan Cox): interior-design techniques applied to level art and design.",
+      "views": 240591
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=HpjbkKjqPE8",
+      "title": "What Modern Interior Design Teaches Us About Environment Art",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 26.6,
+      "upload_date": "20180609",
+      "category": "interior_principles",
+      "priority": 1,
+      "why": "Modern interior-design practice translated for environment artists.",
+      "views": 14626
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=A1LGqsEvX_o",
+      "title": "Principles of Scale in Design [Scale Transforms a Room]",
+      "channel": "Marina Coates - Mockingbird Lane",
+      "minutes": 20.2,
+      "upload_date": "20190831",
+      "category": "interior_principles",
+      "priority": 3,
+      "why": "How scale changes a room's read.",
+      "views": 17143
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=06ohz9dvju8",
+      "title": "Intentional Clutter: 5 designers share how to give your home that 'lived in' look",
+      "channel": "The KSL Noon Show",
+      "minutes": 6.8,
+      "upload_date": "20250310",
+      "category": "interior_principles",
+      "priority": 3,
+      "why": "Deliberate, believable clutter from real-home designers. (Re-prioritised after verification: short TV segment; keep only as a supporting reference.)",
+      "views": 581
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=lJjLnKfKS4E",
+      "title": "Props & Supporting Assets for Game Worlds | Concept Art II",
+      "channel": "The Art Of Struggle",
+      "minutes": 65.3,
+      "upload_date": "20251103",
+      "category": "set_dressing",
+      "priority": 2,
+      "why": "Bringing environments to life through props and supporting assets. (Re-prioritised after verification: 27 views; unproven lecture.)",
+      "views": 27
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=PtuyM4NoIyk",
+      "title": "Learn the Art of 3D Set Dressing for Feature Film",
+      "channel": "AnimSchool",
+      "minutes": 9.6,
+      "upload_date": "20210121",
+      "category": "set_dressing",
+      "priority": 1,
+      "why": "Set-dressing theory and best practices for a shot.",
+      "views": 9170
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=ufoNrkv62go",
+      "title": "Part 5. Set Dressing: Medieval Game Environment in UE4",
+      "channel": "Quixel",
+      "minutes": 15.3,
+      "upload_date": "20210211",
+      "category": "set_dressing",
+      "priority": 1,
+      "why": "Quixel (Wiktor Ohman): a full game set-dressing pass with reasoning.",
+      "views": 61954
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=REx5r1NAjRA",
+      "title": "Trimsheet Techniques for Game Environment Artists",
+      "channel": "Beyond Extent",
+      "minutes": 107.2,
+      "upload_date": "20220721",
+      "category": "set_dressing",
+      "priority": 2,
+      "why": "Trim sheets: how surface detail is spread cheaply across modular kits.",
+      "views": 42446
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=xN_dHI3lbis",
+      "title": "Level Design & Environment Art Tips and Techniques from Peter Field, Media Molecule",
+      "channel": "Into Games",
+      "minutes": 37.7,
+      "upload_date": "20200423",
+      "category": "set_dressing",
+      "priority": 2,
+      "why": "Media Molecule: practical level-art tips.",
+      "views": 21293
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=t7VkrExQwSo",
+      "title": "Environment Design as Visual Storytelling: Theory and Practice",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 53.0,
+      "upload_date": "20220802",
+      "category": "composition_story",
+      "priority": 1,
+      "why": "Rockstar North (Miriam Bellard): how the 3D environment shapes the cinematic experience.",
+      "views": 56367
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=L27Qb20AYmc",
+      "title": "Environment Design as Spatial Cinematography: Theory and Practice",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 58.1,
+      "upload_date": "20191118",
+      "category": "composition_story",
+      "priority": 1,
+      "why": "Bellard GDC 2019: spatial cinematography with GTA Online examples.",
+      "views": 145022
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=fsQ7eTmR27U",
+      "title": "Design Cinema - Episode 104 - Environmental Composition",
+      "channel": "FZDSCHOOL",
+      "minutes": 105.5,
+      "upload_date": "20200417",
+      "category": "composition_story",
+      "priority": 1,
+      "why": "Feng Zhu: camera placement, lens, foreground/midground/background staging.",
+      "views": 153460
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=oXZTz3oR30A",
+      "title": "Environmental Narrative: Telling Stories in Spaces Without Saying Anything Aloud",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 33.9,
+      "upload_date": "20210709",
+      "category": "composition_story",
+      "priority": 1,
+      "why": "GDC 2019 (Laura E. Hall): environmental narrative from immersive-experience design.",
+      "views": 30176
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=KOEzGivjvGA",
+      "title": "Advanced Environmental Storytelling in Spider: Rite of the Shrouded Moon",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 30.9,
+      "upload_date": "20180314",
+      "category": "composition_story",
+      "priority": 2,
+      "why": "Visual and audio clues that carry a narrative through spaces.",
+      "views": 5218
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=09r1B9cVEQY",
+      "title": "Level Design Workshop: Blockmesh and Lighting Tips",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 56.6,
+      "upload_date": "20181017",
+      "category": "composition_story",
+      "priority": 2,
+      "why": "GDC 2018 (Shaver, Yang): blockmesh and lighting practice.",
+      "views": 113841
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=wCpLtRvQXJc",
+      "title": "Lighting Cinematic 3D Environments | PopNerd Talks",
+      "channel": "PopNerd",
+      "minutes": 10.0,
+      "upload_date": "20210818",
+      "category": "composition_story",
+      "priority": 2,
+      "why": "Lighting a 3D environment for a cinematic read.",
+      "views": 7206
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=iNEe3KhMvXM",
+      "title": "Ten Principles for Good Level Design",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 60.8,
+      "upload_date": "20180209",
+      "category": "composition_story",
+      "priority": 3,
+      "why": "GDC 2013 (Dan Taylor): general level-design principles.",
+      "views": 555716
+    }
+  ],
+  "dropped_in_verification": [
+    {
+      "id": "vt-gtoSBWNs",
+      "title": "Interior Design: Mastering Interior Design Space Planning",
+      "reason": "6-minute TV clip"
+    },
+    {
+      "id": "2YMCQAUnfm4",
+      "title": "Principles of Interior Design",
+      "reason": "ERROR: [youtube] 2YMCQAUnfm4: This video is unavailable"
+    },
+    {
+      "id": "RVC_Ak8LV-E",
+      "title": "Props for storytelling | TLM | Storytelling setup at home",
+      "reason": "home craft video, not set dressing"
+    },
+    {
+      "id": "vrpWnKZdjjk",
+      "title": "CG101: What is Set Dressing?",
+      "reason": "3-minute course trailer"
+    }
+  ]
+}

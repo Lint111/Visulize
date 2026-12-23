@@ -1,0 +1,254 @@
+{
+  "topic": "SDF sculpting and shader art",
+  "purpose": "Author signed-distance-field sculptures and shader art: build characters, mechanical objects, architecture and landscapes from SDF primitives and operators, blend and deform them, and light, shade and compose them into a finished frame.",
+  "verified": "2026-12-12: channel listing via yt-dlp (titles, lengths, views)",
+  "categories": {
+    "primitives_operators": "Exact primitives and the operators that combine them (smooth min/max, rounding).",
+    "character_sculpting": "Characters and creatures modelled from SDFs, including animation.",
+    "organic_sculpting": "Small organic objects: layered forms, deformation, surface detail.",
+    "mechanical_sculpting": "Mechanisms and manufactured objects: symmetry, repetition, fit.",
+    "architecture_scenes": "Buildings and structures: repetition with variation, masonry, scale.",
+    "composition_rendering": "Whole frames: composition, lighting, colour, terrain and sky, rendering.",
+    "fractals": "Fractal SDFs as sculpture."
+  },
+  "reuse_jobs": [
+    {
+      "url": "https://www.youtube.com/watch?v=62-pRVZuS5c",
+      "job_id": "c6b4b065e904"
+    }
+  ],
+  "skipped_from_channel": [
+    {
+      "id": "CsMrHzp850M",
+      "title": "4000 Years Old Multiplication Trick",
+      "reason": "maths trivia, not graphics"
+    },
+    {
+      "id": "JJYVqviE2Uk",
+      "title": "Charting Quadratic Equations",
+      "reason": "maths trivia, not graphics"
+    },
+    {
+      "id": "GJDz4kQqTV4",
+      "title": "The Collatz Conjecture and Fractals",
+      "reason": "number theory, not graphics"
+    },
+    {
+      "id": "p-R0druZiTs",
+      "title": "The equation x^y = y^x",
+      "reason": "maths trivia, not graphics"
+    },
+    {
+      "id": "FvS_DG8yIqQ",
+      "title": "real pixel coding",
+      "reason": "3-minute novelty clip"
+    },
+    {
+      "id": "K9YAAS0cZ_w",
+      "title": "This Mandelbulb fractal is real!",
+      "reason": "short with no explanation"
+    },
+    {
+      "id": "eKUh4nkmQbc",
+      "title": "Mandelbulb (raymarched SDF)",
+      "reason": "short with no explanation"
+    },
+    {
+      "id": "XAWPCmVC5jA",
+      "title": "Raymarching a procedural terrain",
+      "reason": "short with no explanation"
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://www.youtube.com/watch?v=s5NGeUV2EyU",
+      "title": "Rounding Corners in SDFs",
+      "channel": "Inigo Quilez",
+      "minutes": 4.9,
+      "views": 121000,
+      "category": "primitives_operators",
+      "priority": 1,
+      "why": "Rounding corners in SDFs: the offset operator and when it is exact."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=PMltMdi1Wzg",
+      "title": "The SDF of a Line Segment",
+      "channel": "Inigo Quilez",
+      "minutes": 7.3,
+      "views": 107000,
+      "category": "primitives_operators",
+      "priority": 1,
+      "why": "Derivation of the line-segment SDF, the base of capsules and limbs."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=6Qb6QtC6QMs",
+      "title": "Smooth-Maximum, the most useful function",
+      "channel": "Inigo Quilez",
+      "minutes": 10.8,
+      "views": 218000,
+      "category": "primitives_operators",
+      "priority": 1,
+      "why": "Smooth-maximum and smooth-minimum, the core blending operators of SDF sculpting."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=emjuqqyq_qc",
+      "title": "Live Coding Shaders - an eye",
+      "channel": "Inigo Quilez",
+      "minutes": 12.8,
+      "views": 64000,
+      "category": "organic_sculpting",
+      "priority": 1,
+      "why": "Live-coded eye: organic layered forms and shading detail at small scale."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=CHmneY8ry84",
+      "title": "Live Coding Shaders - an apple",
+      "channel": "Inigo Quilez",
+      "minutes": 20.2,
+      "views": 28000,
+      "category": "organic_sculpting",
+      "priority": 1,
+      "why": "Live-coded apple: organic primitive deformation and surface material."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=0ifChJ0nJfM",
+      "title": "Learn to Paint with Mathematics",
+      "channel": "Inigo Quilez",
+      "minutes": 24.0,
+      "views": 191000,
+      "category": "composition_rendering",
+      "priority": 1,
+      "why": "Narrated end-to-end painting with maths: composition, shapes, colour, lighting in one shader."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=8--5LwHRhjk",
+      "title": "Painting a Character with Maths",
+      "channel": "Inigo Quilez",
+      "minutes": 24.8,
+      "views": 459000,
+      "category": "character_sculpting",
+      "priority": 1,
+      "why": "Narrated character built from SDF primitives with explanations of each modelling decision."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=BFld4EBO2RE",
+      "title": "I painted a Landscape with Mathematics",
+      "channel": "Inigo Quilez",
+      "minutes": 42.0,
+      "views": 817000,
+      "category": "composition_rendering",
+      "priority": 1,
+      "why": "Procedural landscape painted with maths: terrain, sky, lighting and composition at scene scale."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=DAMiS2PGTEE",
+      "title": "Coding a procedural brick tower",
+      "channel": "Inigo Quilez",
+      "minutes": 44.9,
+      "views": 52000,
+      "category": "architecture_scenes",
+      "priority": 1,
+      "why": "Procedural brick tower: repetition with variation, masonry detail, structural SDF modelling."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=sl9x19EnKng",
+      "title": "Live Coding \"Sphere Gears\" - Part 1",
+      "channel": "Inigo Quilez",
+      "minutes": 127.8,
+      "views": 73000,
+      "category": "mechanical_sculpting",
+      "priority": 1,
+      "why": "Live build of interlocking sphere gears, part 1: mechanical forms, symmetry and repetition in SDFs."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=bdICU2uvOdU",
+      "title": "Live Coding \"Sphere Gears\" - Part 2",
+      "channel": "Inigo Quilez",
+      "minutes": 137.3,
+      "views": 31000,
+      "category": "mechanical_sculpting",
+      "priority": 1,
+      "why": "Part 2 of the sphere gears build: completing, shading and refining the mechanism."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=-pdSjBPH3zM",
+      "title": "Live Coding \"Greek Temple\"",
+      "channel": "Inigo Quilez",
+      "minutes": 160.1,
+      "views": 1000000,
+      "category": "architecture_scenes",
+      "priority": 1,
+      "why": "Live build of a Greek temple scene: repetition, domain operators, architectural detail, lighting and atmosphere."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Cfe5UQ-1L9Q",
+      "title": "LIVE Coding \"Happy Jumping\"",
+      "channel": "Inigo Quilez",
+      "minutes": 343.1,
+      "views": 106000,
+      "category": "character_sculpting",
+      "priority": 1,
+      "why": "Full live build of an animated SDF character, start to finish: blocking, smooth blends, deformation, materials, lighting."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=ogFAHvYatWs",
+      "title": "Live coding musical instruments with mathematics",
+      "channel": "Inigo Quilez",
+      "minutes": 6.1,
+      "views": 65000,
+      "category": "mechanical_sculpting",
+      "priority": 2,
+      "why": "Live-coded musical instruments: modelling recognisable objects from primitives."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=y8aL4Cnb9m4",
+      "title": "Live Coding shaders improv session",
+      "channel": "Inigo Quilez",
+      "minutes": 8.9,
+      "views": 31000,
+      "category": "composition_rendering",
+      "priority": 2,
+      "why": "Short improvised live-coding session: speed sketching with SDFs."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=aNR4n0i2ZlM",
+      "title": "Making a heart with Maths",
+      "channel": "Inigo Quilez",
+      "minutes": 10.2,
+      "views": 112000,
+      "category": "organic_sculpting",
+      "priority": 2,
+      "why": "Building a heart shape from maths: shaping a primitive to a target silhouette."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=9g8CdctxmeU",
+      "title": "Live coding a realtime raytracing shader",
+      "channel": "Inigo Quilez",
+      "minutes": 24.3,
+      "views": 66000,
+      "category": "composition_rendering",
+      "priority": 2,
+      "why": "Live-coded realtime raytracing shader: the rendering side of shader art."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=rQ2bnU4dkso",
+      "title": "\"Geodes\" - 3D Julia set fractals",
+      "channel": "Inigo Quilez",
+      "minutes": 3.3,
+      "views": 57000,
+      "category": "fractals",
+      "priority": 3,
+      "why": "3D Julia set 'geodes': fractal SDF sculptures."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=JnCkF62gkOY",
+      "title": "Painting with Maths in Google Sheets",
+      "channel": "Inigo Quilez",
+      "minutes": 11.3,
+      "views": 77000,
+      "category": "composition_rendering",
+      "priority": 3,
+      "why": "Painting with maths inside a spreadsheet: the same ideas outside a shader."
+    }
+  ]
+}

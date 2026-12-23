@@ -1,0 +1,468 @@
+{
+  "topic": "Spaceship design: form, function, architecture, pipelines and procedural/SDF authoring",
+  "purpose": "Source set for a ship-authoring skill and knowledge base via Visulize submit_video",
+  "verified": "2026-12-11 via yt-dlp metadata (all available)",
+  "categories": {
+    "form_silhouette": "Silhouette, shape language, primary/secondary/tertiary form hierarchy",
+    "design_principles": "Abstract concepts: style families, scale, faction language, readability",
+    "pro_practice": "Professional designers' reasoning (Lucasfilm, Bulgarov)",
+    "game_pipeline": "Production pipelines for game ships, concept to flight-ready, modular builders",
+    "function_engineering": "Physics-driven form: radiators, propulsion, combat, habitable volume",
+    "interior_architecture": "Deck plans, room layout, interior volumes",
+    "procedural_sdf": "Procedural generation and SDF modeling (matches SDF-recipe authoring)"
+  },
+  "dropped": {
+    "IEMXANNbXsE": "4.7 min 2013 sketch, superseded by stronger silhouette videos",
+    "Nt1w7PXc7PM": "4 min drawing tips, low depth",
+    "yxRuJPCufag": "unavailable",
+    "gXbMryrr52c": "2.5 min course promo",
+    "31ei4SUjaRA": "2 min teaser, no process",
+    "7HBHV5H2u_A": "under 1 min",
+    "L-Of6r1DlY8": "private video",
+    "1ykXMiSt6WE": "under 1 min, no narration",
+    "xJZyXqJ6nog": "under 1 min, no narration",
+    "Gw61GPSjcFI": "2009 demo, no method"
+  },
+  "sources": [
+    {
+      "url": "https://www.youtube.com/watch?v=V4ddnrBT6hE",
+      "title": "Spaceship Design",
+      "channel": "Isaac Arthur",
+      "minutes": 32.8,
+      "upload_date": "20191114",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Isaac Arthur on spaceship design: physics constraints that shape hull layout."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=glUcVXXPB4o",
+      "title": "Design Cinema - Designing for Science Fiction - Part 02",
+      "channel": "FZDSCHOOL",
+      "minutes": 29.9,
+      "upload_date": "20170526",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Feng Zhu: designing for science fiction, part 2 -- how to start the sci-fi design process."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=77iy2QSN7w0",
+      "title": "The artistic principles behind SCI-FI ship design",
+      "channel": "SCIENCE INSANITY",
+      "minutes": 26.2,
+      "upload_date": "20230709",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Artistic principles of sci-fi ships: color, shape and form convey feeling and faction."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=AaQOecyfGWQ",
+      "title": "Design Cinema - Designing for Science Fiction - Part 01",
+      "channel": "FZDSCHOOL",
+      "minutes": 25.3,
+      "upload_date": "20170519",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Feng Zhu: designing for science fiction, part 1 -- grounding sci-fi in function and history."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=OHYIi-kaP6c",
+      "title": "Design Principles in Sci-Fi Spaceships",
+      "channel": "Spacedock",
+      "minutes": 9.3,
+      "upload_date": "20250304",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Design principles in sci-fi ships (Spacedock): function-driven form, readability."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=KN6I87EWkdI",
+      "title": "Design Styles for Sci-Fi Settings",
+      "channel": "Spacedock",
+      "minutes": 8.9,
+      "upload_date": "20250910",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "Design styles for sci-fi settings: coherent style families across a setting."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=3ewW6Xaehp4",
+      "title": "What makes a spacecraft feel big?",
+      "channel": "hoojiwana",
+      "minutes": 8.0,
+      "upload_date": "20261205",
+      "category": "design_principles",
+      "priority": 1,
+      "why": "What makes a spacecraft feel big: scale cues, detail density, reference objects."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=3oWZSF-1bEY",
+      "title": "Concept Art Spaceship Design — Easy Industrial Design Sketching Workflow",
+      "channel": "Draw Sessions",
+      "minutes": 23.2,
+      "upload_date": "20241213",
+      "category": "form_silhouette",
+      "priority": 1,
+      "why": "Industrial-design sketching workflow for ships: thumbnails -> refined forms -> detail."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=6IojuePYIHo",
+      "title": "Primary, Secondary And Tertiary Shapes",
+      "channel": "ArtOfSoulburn",
+      "minutes": 13.9,
+      "upload_date": "20200807",
+      "category": "form_silhouette",
+      "priority": 1,
+      "why": "Primary/secondary/tertiary shape hierarchy -- the core form-detail rule for authoring."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=U3pMjzwe1vA",
+      "title": "Primary, Secondary and Tertiary Forms - Hierarchy and Subordination",
+      "channel": "Longhi Academy of Visual Arts",
+      "minutes": 8.3,
+      "upload_date": "20241209",
+      "category": "form_silhouette",
+      "priority": 1,
+      "why": "Form hierarchy and subordination: how secondary/tertiary forms serve the primary mass."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=SIf1VPKm-40",
+      "title": "How I Design a Spaceship - Hard Surface Concept Art Process",
+      "channel": "Juhani Jokinen",
+      "minutes": 7.5,
+      "upload_date": "20210221",
+      "category": "form_silhouette",
+      "priority": 1,
+      "why": "Compact end-to-end hard-surface concept process for a spaceship."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=tsJ-lIKpwiA",
+      "title": "The types and quirks of hard Sci-Fi propulsion and how you can use them in your designs.",
+      "channel": "SCIENCE INSANITY",
+      "minutes": 24.8,
+      "upload_date": "20230824",
+      "category": "function_engineering",
+      "priority": 1,
+      "why": "Hard sci-fi propulsion types and how each changes ship layout."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=w5fvy1ZcIZk",
+      "title": "Radiators In Realistic Sci-Fi (And Why You Need Them)",
+      "channel": "Spacedock",
+      "minutes": 10.4,
+      "upload_date": "20230726",
+      "category": "function_engineering",
+      "priority": 1,
+      "why": "Radiators in realistic sci-fi: heat rejection as a primary shape driver."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=zUVI5QDiWGM",
+      "title": "Star Citizen Live: Making Ship Up",
+      "channel": "Star Citizen",
+      "minutes": 68.1,
+      "upload_date": "20190531",
+      "category": "game_pipeline",
+      "priority": 1,
+      "why": "Making Ship Up: concept stage and shape language for game ships."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=v4Q_chMbcAE",
+      "title": "The Art Direction of No Man's Sky",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 62.5,
+      "upload_date": "20170118",
+      "category": "game_pipeline",
+      "priority": 1,
+      "why": "GDC: No Man's Sky art direction -- art rules that make procedural ships cohesive."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Bbq2Crt8pTA",
+      "title": "Star Citizen: Around the Verse - Ship Pipeline Pt. 2: Greybox to Flight Ready",
+      "channel": "Star Citizen",
+      "minutes": 42.6,
+      "upload_date": "20170330",
+      "category": "game_pipeline",
+      "priority": 1,
+      "why": "Star Citizen ship pipeline pt 2: greybox -> flight ready, components and integration."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=ziRC5X4Sta4",
+      "title": "Star Citizen: Around the Verse - Ship Pipeline Pt. 1: Concept to Greybox",
+      "channel": "Star Citizen",
+      "minutes": 22.2,
+      "upload_date": "20170209",
+      "category": "game_pipeline",
+      "priority": 1,
+      "why": "Star Citizen ship pipeline pt 1: concept -> greybox, metrics and role-driven layout."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=khblXafu7iA",
+      "title": "An introduction to Raymarching",
+      "channel": "kishimisu",
+      "minutes": 34.0,
+      "upload_date": "20231220",
+      "category": "procedural_sdf",
+      "priority": 1,
+      "why": "Raymarching/SDF fundamentals incl. smooth union -- base for SDF-recipe ships."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=62-pRVZuS5c",
+      "title": "The SDF of a Box",
+      "channel": "Inigo Quilez",
+      "minutes": 7.5,
+      "upload_date": "20191010",
+      "category": "procedural_sdf",
+      "priority": 1,
+      "why": "Inigo Quilez: the box SDF -- the primitive most hull recipes start from."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=s5NGeUV2EyU",
+      "title": "Rounding Corners in SDFs",
+      "channel": "Inigo Quilez",
+      "minutes": 4.9,
+      "upload_date": "20191101",
+      "category": "procedural_sdf",
+      "priority": 1,
+      "why": "Inigo Quilez: rounding corners in SDFs -- bevels for hard-surface recipes."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=dG6LPr24ToA",
+      "title": "Space Ship Design Talk",
+      "channel": "Craig Perko",
+      "minutes": 56.1,
+      "upload_date": "20170627",
+      "category": "design_principles",
+      "priority": 2,
+      "why": "Long design talk: eye-guiding via greebles/depth/profile, hi/mid/low detail layers."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=43frcIAI01k",
+      "title": "Starship Bridge Designs Reveal a Lot About a Faction",
+      "channel": "Generation Tech",
+      "minutes": 14.5,
+      "upload_date": "20260721",
+      "category": "design_principles",
+      "priority": 2,
+      "why": "Bridge/interior design as faction storytelling."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=kQ097HIxhCs",
+      "title": "How One Spaceship Changed my Entire Design Philosophy",
+      "channel": "Patrick Brandt",
+      "minutes": 10.9,
+      "upload_date": "20260508",
+      "category": "design_principles",
+      "priority": 2,
+      "why": "A designer's philosophy shift from one ship -- design reasoning, not technique."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=foq7jEkGMMc",
+      "title": "\"Messy\" Design Styles for Sci-Fi Spaceships",
+      "channel": "Spacedock",
+      "minutes": 8.8,
+      "upload_date": "20250313",
+      "category": "design_principles",
+      "priority": 2,
+      "why": "'Messy' vs clean ship styles and what each communicates."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=E8h_NGZbrvY",
+      "title": "Designing An Epic Starship Part 1: Choosing A Form Using Silhouette Sketches In Photoshop",
+      "channel": "ArtOfSoulburn",
+      "minutes": 26.4,
+      "upload_date": "20260311",
+      "category": "form_silhouette",
+      "priority": 2,
+      "why": "Silhouette-first form selection: thumbnail many silhouettes, pick by read and intent."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=mTNTKn0OvAc",
+      "title": "Fleet of the Void - Designing Warships for Deep Space",
+      "channel": "Isaac Arthur",
+      "minutes": 34.0,
+      "upload_date": "20260430",
+      "category": "function_engineering",
+      "priority": 2,
+      "why": "Isaac Arthur: designing warships for deep space (armor, stealth, fuel limits)."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=O_XCB08OPw8",
+      "title": "Interstellar Warfare",
+      "channel": "Isaac Arthur",
+      "minutes": 30.7,
+      "upload_date": "20180308",
+      "category": "function_engineering",
+      "priority": 2,
+      "why": "Isaac Arthur: interstellar warfare -- combat physics that shape warship design."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=q-J4__Sf2LU",
+      "title": "The Design of Spaceships - On Radiators",
+      "channel": "Raiz Space",
+      "minutes": 29.7,
+      "upload_date": "20251218",
+      "category": "function_engineering",
+      "priority": 2,
+      "why": "Deeper radiator treatment: sizing and types, sourced from Atomic Rockets."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=mKBIYEO5Ht4",
+      "title": "Star Citizen Live: Gamedev - Making Ship Up II",
+      "channel": "Star Citizen",
+      "minutes": 62.4,
+      "upload_date": "20191101",
+      "category": "game_pipeline",
+      "priority": 2,
+      "why": "Making Ship Up II: continued concept-to-asset process."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=h-kifCYToAU",
+      "title": "A Behind-The-Scenes Tour Of No Man's Sky's Technology",
+      "channel": "Game Informer",
+      "minutes": 34.0,
+      "upload_date": "20141205",
+      "category": "game_pipeline",
+      "priority": 2,
+      "why": "No Man's Sky tech tour: procedural part assembly behind generated ships."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=NH9KCbICR44",
+      "title": "Starship Design (and Mapping) Part 1",
+      "channel": "Joe Sweeney",
+      "minutes": 13.8,
+      "upload_date": "20101226",
+      "category": "interior_architecture",
+      "priority": 2,
+      "why": "Deck-plan mapping of a small ship: room adjacency and layout logic."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=sQDFpKG0cP8",
+      "title": "Concept Design: Spaceship Interior - Part 1",
+      "channel": "Arkanthor Artist_&_Maker (Arkanthor)",
+      "minutes": 9.2,
+      "upload_date": "20171226",
+      "category": "interior_architecture",
+      "priority": 2,
+      "why": "Narrated interior concept design: floor plans first, then volumes."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=ygAI6THuLM8",
+      "title": "Vitaly Bulgarov Live & Uncut: Designing for Films, Games & Real-World Robotics",
+      "channel": "Gnomon",
+      "minutes": 91.5,
+      "upload_date": "20171111",
+      "category": "pro_practice",
+      "priority": 2,
+      "why": "Vitaly Bulgarov live: hard-surface design for film/games/robotics, functional mechanics."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=JGyOenuNmIw",
+      "title": "Rogue One: A Star Wars Story \"Designing the U-wing\"",
+      "channel": "Star Wars",
+      "minutes": 4.4,
+      "upload_date": "20170404",
+      "category": "pro_practice",
+      "priority": 2,
+      "why": "Doug Chiang traces the U-wing's design lineage -- consistency with an established language."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=t3A7tgTQmCs",
+      "title": "Taking Flight: The Story of the Tri-Wing S-91X Pegasus Starfighter",
+      "channel": "Porsche",
+      "minutes": 3.6,
+      "upload_date": "20220718",
+      "category": "pro_practice",
+      "priority": 2,
+      "why": "Lucasfilm x Porsche ship: industrial design principles applied to a starfighter."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=jZpp2HqRYHw",
+      "title": "Designing the Naboo N-1 Starfighter Concept Artist Doug Chiang- STAR WARS: THE PHANTOM MENACE (1999)",
+      "channel": "Rommel Catuncan",
+      "minutes": 1.9,
+      "upload_date": "20200601",
+      "category": "pro_practice",
+      "priority": 2,
+      "why": "Doug Chiang on the Naboo N-1: designing from a culture's aesthetic (short clip)."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=CHmneY8ry84",
+      "title": "Live Coding Shaders - an apple",
+      "channel": "Inigo Quilez",
+      "minutes": 20.2,
+      "upload_date": "20111215",
+      "category": "procedural_sdf",
+      "priority": 2,
+      "why": "Inigo Quilez live-modeling an object purely with SDFs -- composition workflow."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=1PzZraFB48k",
+      "title": "Create INSANE Procedural Spaceships in Blender 🚀 Geometry Nodes Tutorial",
+      "channel": "vfx world",
+      "minutes": 5.8,
+      "upload_date": "20260517",
+      "category": "procedural_sdf",
+      "priority": 2,
+      "why": "Procedural ship generation with Geometry Nodes: rule-based part assembly."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=cuN8xME88eg",
+      "title": "How Much Room Did Three Astronauts Have Inside the Command Module?",
+      "channel": "apollo11space",
+      "minutes": 17.2,
+      "upload_date": "20260815",
+      "category": "function_engineering",
+      "priority": 3,
+      "why": "Apollo CM habitable volume -- real crew-space reference for interior sizing."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=gDIhpAvzGeE",
+      "title": "Elite Dangerous | Frontier Unlocked | April 2025 Highlights",
+      "channel": "Elite Dangerous",
+      "minutes": 15.8,
+      "upload_date": "20250501",
+      "category": "game_pipeline",
+      "priority": 3,
+      "why": "Frontier Unlocked highlights; includes the Elite art director's ship-design segment (partial)."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=yjRNlWfxL6k",
+      "title": "COMPLETE Starfield Ship Builder Breakdown - (Ship Customization, Components, HAB Modules and More!)",
+      "channel": "NorZZa",
+      "minutes": 8.8,
+      "upload_date": "20230707",
+      "category": "game_pipeline",
+      "priority": 3,
+      "why": "Starfield modular ship builder breakdown: component/hab module authoring model."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=OD3px3tmXTM",
+      "title": "Doug Chiang (Lucasfilm): Star Wars series, AI, state of the VFX Industry",
+      "channel": "3DVF",
+      "minutes": 11.3,
+      "upload_date": "20230303",
+      "category": "pro_practice",
+      "priority": 3,
+      "why": "Doug Chiang interview on design techniques and silhouette-led recognisability."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=F1ax1iJTHFs",
+      "title": "Painting with Math | Inigo Quilez",
+      "channel": "Wookash Podcast",
+      "minutes": 147.7,
+      "upload_date": "20250503",
+      "category": "procedural_sdf",
+      "priority": 3,
+      "why": "Long Inigo Quilez interview on painting with math (philosophy, very long)."
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=VnyerXljmrQ",
+      "title": "ship not even wrong",
+      "channel": "Stephen Cameron",
+      "minutes": 5.3,
+      "upload_date": "20130812",
+      "category": "procedural_sdf",
+      "priority": 3,
+      "why": "Small procedural ship generator demo (shipwright-inspired)."
+    }
+  ]
+}

@@ -1653,6 +1653,88 @@ async def server_health() -> dict:
     return _registry.get_health()
 
 
+def _handle_distill_collection(
+    job_ids: list[str],
+    goal: str,
+    storage: Storage,
+    *,
+    slug: str = "",
+    executor: str = "claude",
+    model: str | None = None,
+    reuse_catalog: bool = False,
+    start_thread: bool = True,
+) -> dict:
+    from visulize.distill import _slug, distill_collection
+
+    if not job_ids:
+        return {"error": "job_ids is empty"}
+    if not goal.strip():
+        return {"error": "goal is empty: say what the skill is for"}
+    missing = [j for j in job_ids if storage.load_job(j) is None]
+    if missing:
+        return {"error": f"Jobs not found: {missing}"}
+    try:
+        backend = make_backend(executor, model)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    slug = _slug(slug or goal)
+    current = storage.load_synthesis_meta(slug) or {}
+    if current.get("kind") == "distillation" and current.get("state") == "running":
+        return {"error": f"Distillation '{slug}' is already running"}
+
+    def run() -> None:
+        try:
+            distill_collection(
+                storage, job_ids, goal, backend, slug=slug, model=model, reuse_catalog=reuse_catalog,
+            )
+        except Exception:
+            logger.exception("Distillation %s failed", slug)
+
+    if start_thread:
+        threading.Thread(target=run, name=f"distill-{slug}", daemon=True).start()
+    return {"status": "started", "slug": slug, "sources": len(job_ids), "executor": executor}
+
+
+@mcp.tool()
+async def distill_collection(
+    job_ids: list[str],
+    goal: str,
+    slug: str = "",
+    executor: str = "claude",
+    model: str = "",
+    reuse_catalog: bool = False,
+) -> dict:
+    """Distill several finished jobs into one focused agent skill.
+
+    Merges the per-video principles, patterns and examples into a catalog that
+    cites its sources, then composes a skill (SKILL.md with a workflow, rules,
+    checklists and pitfalls, plus references/) for the goal. Runs in the
+    background; check get_distillation(slug). Output goes to
+    synthesis/<slug>/skill/ and the reference is served by search_knowledge.
+
+    Args:
+        job_ids: Finished jobs to distill (each needs a completed extract_knowledge).
+        goal: What the skill is for, in a sentence; it shapes the workflow and gaps.
+        slug: Output folder name; defaults to one made from the goal.
+        executor: "claude" or "codex".
+        model: Model override for the executor.
+        reuse_catalog: Recompose from the saved catalog instead of rebuilding it.
+    """
+    return _handle_distill_collection(
+        job_ids, goal, _get_storage(), slug=slug, executor=executor, model=model or None,
+        reuse_catalog=reuse_catalog,
+    )
+
+
+@mcp.tool()
+async def get_distillation(slug: str) -> dict:
+    """Status and output paths of a distillation started with distill_collection."""
+    meta = _get_storage().load_synthesis_meta(slug)
+    if meta is None or meta.get("kind") != "distillation":
+        return {"error": f"No distillation named '{slug}'"}
+    return meta
+
+
 def main():
     mcp.run(transport="stdio")
 

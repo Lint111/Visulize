@@ -1,0 +1,477 @@
+{
+  "topic": "Systemic design: emergent gameplay, emergent narrative, content selection from world state, and tuning simulations",
+  "purpose": "Source set for a systemic-design skill that guides hook-engine content and composition-based generation",
+  "verified": "2026-12-12: titles, channels, lengths and dates from yt-dlp metadata",
+  "categories": {
+    "systemic_foundations": "Systemic game design: interacting rules, chemistry engines, immersive-sim practice, systemic spaces",
+    "emergent_narrative": "Emergent and generated stories: story generators, simulated histories, characters and nemeses",
+    "content_selection": "Choosing authored content from world state: rule/fact matching, storylets, salience, dialog systems",
+    "procedural_generation": "Generator design: grammars, composition from parts, keeping generated output meaningful",
+    "pacing_tuning": "Macro and micro tuning: directors, feedback loops, economies, metrics-driven balance"
+  },
+  "sources": [
+    {
+      "url": "https://www.youtube.com/watch?v=OrmyLaLCaIo",
+      "title": "How Game Designers Create Systemic Games | Emergence, Dynamic Narrative and Systems in Game Design",
+      "channel": "The Game Overanalyser",
+      "minutes": 27.6,
+      "upload_date": "20191205",
+      "category": "systemic_foundations",
+      "priority": 1,
+      "why": "Systems, complexity and dynamics: why emergence needs deliberate structure.",
+      "views": 75484
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=jZXuV61ni5k",
+      "title": "Why should you care about Systemic Game Design",
+      "channel": "Sir Fansi",
+      "minutes": 22.1,
+      "upload_date": "20240214",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "Case for systemic design and emergent gameplay.",
+      "views": 1016
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=AGpY_HNj0VI",
+      "title": "Breaking Conventions With The Legend of Zelda Breath of the Wild",
+      "channel": "Nintendo Cafe",
+      "minutes": 88.5,
+      "upload_date": "20170310",
+      "category": "systemic_foundations",
+      "priority": 1,
+      "why": "GDC 2017: physics and chemistry engines; rules that combine instead of scripted solutions.",
+      "views": 860
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=cmHkMbN9jjU",
+      "title": "Why Breath of the Wild’s Chemistry Engine Is Genius",
+      "channel": "chalkbound",
+      "minutes": 86.7,
+      "upload_date": "20261029",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "Element/material interaction rules as a small, multiplicative rule set.",
+      "views": 44014
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=1iXNX-U3HqA",
+      "title": "'F*** Ladders', And 19 Other Design Mantras For Arkane's Prey",
+      "channel": "Game Informer",
+      "minutes": 4.2,
+      "upload_date": "20161215",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "Immersive-sim design rules from Arkane.",
+      "views": 18127
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=CpOoTAVeEcU",
+      "title": "An Approach to Holistic Level Design",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 49.6,
+      "upload_date": "20170718",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "GDC 2017 (Steve Lee, Arkane): spaces that serve systems and play styles.",
+      "views": 117262
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=rXm5zCdiNT0",
+      "title": "Mooncrash: Resetting the Immersive Simulation",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 62.3,
+      "upload_date": "20190605",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "GDC 2019: a replayable systemic sim built from shuffled state.",
+      "views": 15188
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=SpRJuinc9AM",
+      "title": "Hitman Levels as Social Spaces: The Social Anthropology of Level Design",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 60.0,
+      "upload_date": "20210322",
+      "category": "systemic_foundations",
+      "priority": 1,
+      "why": "NPC routines and social rules as the system the player exploits.",
+      "views": 17887
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=hc8_W2PERZE",
+      "title": "Level Design in Hitman: Guiding Players in a Non-Linear Sandbox",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 60.0,
+      "upload_date": "20190220",
+      "category": "systemic_foundations",
+      "priority": 2,
+      "why": "Authored guidance (opportunities) layered on a systemic sandbox.",
+      "views": 34075
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=kbyTOAlhRHk",
+      "title": "The Comeback of the Immersive Sim",
+      "channel": "Game Maker's Toolkit",
+      "minutes": 11.5,
+      "upload_date": "20160818",
+      "category": "systemic_foundations",
+      "priority": 3,
+      "why": "Genre overview and what makes immersive sims work.",
+      "views": 596751
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=VdqhHKjepiE",
+      "title": "RimWorld: Contrarian, Ridiculous, and Impossible Game Design Methods",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 60.9,
+      "upload_date": "20190516",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "GDC 2017 (Tynan Sylvester): RimWorld as a story generator, not a game.",
+      "views": 286638
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Zh6dnx9FM1g",
+      "title": "Zach and Tarn Adams - Dwarf Fortress Design Inspirations",
+      "channel": "Roguelike Celebration",
+      "minutes": 27.5,
+      "upload_date": "20210428",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "Roguelike Celebration 2016: the design roots of Dwarf Fortress's simulation.",
+      "views": 5898
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=wIarOnDYEi4",
+      "title": "From Dwarf Fortress to Warhammer 40k: Emergent Storytelling Through Gameplay",
+      "channel": "Reptarus On Ice",
+      "minutes": 17.0,
+      "upload_date": "20230126",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Emergent storytelling across simulation-heavy games.",
+      "views": 832
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=H0sLa1y3BW4",
+      "title": "Procedurally Generating History in Caves of Qud",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 30.7,
+      "upload_date": "20180612",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "GDC 2018: generating coherent histories of people, places and events.",
+      "views": 43719
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=ClGAApZYIvI",
+      "title": "Jason Grinblat - Procedural History in Caves of Qud",
+      "channel": "Roguelike Celebration",
+      "minutes": 31.8,
+      "upload_date": "20171223",
+      "category": "emergent_narrative",
+      "priority": 3,
+      "why": "Longer treatment of the same history generator.",
+      "views": 28804
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=58FWUkA8y2Q",
+      "title": "Narrative Legos with Ken Levine - GDC 2014",
+      "channel": "GameSpot",
+      "minutes": 59.0,
+      "upload_date": "20140324",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "Narrative built from recombinable character 'passions' reacting to player actions.",
+      "views": 169965
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=WS4ofqYWBs8",
+      "title": "Middle-earth: Shadow of Mordor Designers Reveal How They Made the Nemesis System (Mini-Documentary)",
+      "channel": "Game Brain",
+      "minutes": 26.8,
+      "upload_date": "20200815",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "Persistent enemies with memory: personal stories from systemic encounters.",
+      "views": 81307
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Lm_AzK27mZY",
+      "title": "How the Nemesis System Creates Stories",
+      "channel": "Game Maker's Toolkit",
+      "minutes": 22.5,
+      "upload_date": "20210128",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Analysis of why the Nemesis system produces memorable stories.",
+      "views": 3342309
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=R-pHvSh_SJk",
+      "title": "How Crusader Kings 2 Encourages Brilliant Emergent Narratives",
+      "channel": "ベータマックス",
+      "minutes": 12.0,
+      "upload_date": "20180327",
+      "category": "emergent_narrative",
+      "priority": 3,
+      "why": "Character traits, relationships and events driving emergent narrative. (Re-prioritised after verification: low-reach essay.)",
+      "views": 194
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Lw-DB68wOFg",
+      "title": "Remy Boicherot - Crafting Emergent Narrative Through Characters and Systems",
+      "channel": "Digital Dragons",
+      "minutes": 37.2,
+      "upload_date": "20190710",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "Building emergent narrative from character models and systems.",
+      "views": 2643
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=f8VIlfTtypg",
+      "title": "The Design in Narrative Design",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 22.2,
+      "upload_date": "20170423",
+      "category": "emergent_narrative",
+      "priority": 1,
+      "why": "GDC 2015 (Jurie Horneman): systems design and narrative design as two sides of one coin.",
+      "views": 53426
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=HZft_U4Fc-U",
+      "title": "Narrative Sorcery: Coherent Storytelling in an Open World",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 59.0,
+      "upload_date": "20201208",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Keeping story coherent when players can do things in any order.",
+      "views": 143247
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=DbcsP9AuLFE",
+      "title": "The Magic of Emergent Narratives (Rimworld, Stellaris)",
+      "channel": "NefariousKnight",
+      "minutes": 10.9,
+      "upload_date": "20260325",
+      "category": "emergent_narrative",
+      "priority": 3,
+      "why": "Essay on what makes emergent narratives land.",
+      "views": 1268
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=beGH92yvpEc",
+      "title": "Shadows of Doubt Video Update 3: Generating Citizens (Part 1)",
+      "channel": "ColePowered Games",
+      "minutes": 5.9,
+      "upload_date": "20201024",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Generating citizens with homes, jobs, routines and relationships.",
+      "views": 6102
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=7mPGgQ_1WDM",
+      "title": "Creating Character Traits in Shadows of Doubt",
+      "channel": "ColePowered Games",
+      "minutes": 2.9,
+      "upload_date": "20250710",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Trait and personality design for generated characters.",
+      "views": 1041
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=IjCKKHkhakY",
+      "title": "Shadows of Doubt Video Update 1: Scripted Missions in a Procedural World",
+      "channel": "ColePowered Games",
+      "minutes": 3.3,
+      "upload_date": "20191123",
+      "category": "emergent_narrative",
+      "priority": 2,
+      "why": "Authored mission templates bound to generated world state. (Re-prioritised after verification: 3-minute devlog; thin on its own.)",
+      "views": 4535
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=tAbBID3N64A",
+      "title": "AI-driven Dynamic Dialog through Fuzzy Pattern Matching",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 58.0,
+      "upload_date": "20181004",
+      "category": "content_selection",
+      "priority": 1,
+      "why": "GDC 2012 (Elan Ruskin, Valve): fact database + rule matching to pick the most specific line.",
+      "views": 65984
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=0zDXcVc5zv0",
+      "title": "IF Meetup Jan 2020   Storylets",
+      "channel": "Emily Short",
+      "minutes": 94.3,
+      "upload_date": "20200223",
+      "category": "content_selection",
+      "priority": 1,
+      "why": "Emily Short: storylet-based narrative design (preconditions, salience, availability).",
+      "views": 1982
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=wj-2vbiyHnI",
+      "title": "Do You Copy? Dialog System and Tools in Firewatch",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 58.4,
+      "upload_date": "20190628",
+      "category": "content_selection",
+      "priority": 2,
+      "why": "GDC 2017: context-aware dialog selection and its tooling.",
+      "views": 42053
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=k2rgzZ2WXKo",
+      "title": "Best Practices for Procedural Narrative Generation",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 25.7,
+      "upload_date": "20170512",
+      "category": "content_selection",
+      "priority": 1,
+      "why": "Practical rules for generated narrative that reads as authored.",
+      "views": 82074
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=narjui3em1k",
+      "title": "Emily Short - Five Strategies For Collaborating With A Machine [PROCJAM 2016]",
+      "channel": "PROCJAM",
+      "minutes": 38.7,
+      "upload_date": "20161027",
+      "category": "content_selection",
+      "priority": 2,
+      "why": "PROCJAM 2016: dividing authorship between writer and generator.",
+      "views": 6502
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=WumyfLEa6bU",
+      "title": "Practical Procedural Generation for Everyone",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 31.5,
+      "upload_date": "20170531",
+      "category": "procedural_generation",
+      "priority": 1,
+      "why": "GDC 2017 (Kate Compton): generator families, composition from parts, avoiding oatmeal.",
+      "views": 445527
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=5nxR-Y2E_lA",
+      "title": "How to Build a Generator",
+      "channel": "Daniel's Inventions",
+      "minutes": 5.4,
+      "upload_date": "20250405",
+      "category": "procedural_generation",
+      "priority": 2,
+      "why": "Step-by-step generator design.",
+      "views": 73961
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=jV-DZqdKlnE",
+      "title": "End-to-End Procedural Generation in Caves of Qud",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 64.3,
+      "upload_date": "20210623",
+      "category": "procedural_generation",
+      "priority": 2,
+      "why": "GDC 2019: the full chain of generators from world to item.",
+      "views": 171962
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=Mnt5zxb8W0Y",
+      "title": "Director AI for Balancing In-Game Experiences | AI 101",
+      "channel": "AI and Games",
+      "minutes": 14.8,
+      "upload_date": "20201022",
+      "category": "pacing_tuning",
+      "priority": 1,
+      "why": "Director systems that pace intensity from player state.",
+      "views": 73255
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=0th5ecqe_4A",
+      "title": "How Left 4 Dead's AI Director Works",
+      "channel": "Fezezen",
+      "minutes": 13.1,
+      "upload_date": "20230610",
+      "category": "pacing_tuning",
+      "priority": 2,
+      "why": "Build-up, peak, relax pacing driven by measured stress.",
+      "views": 56354
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=H4kbJObhcHw",
+      "title": "How Games Use Feedback Loops",
+      "channel": "Game Maker's Toolkit",
+      "minutes": 13.2,
+      "upload_date": "20180109",
+      "category": "pacing_tuning",
+      "priority": 1,
+      "why": "Positive and negative feedback: reinforcing or damping winners and losers.",
+      "views": 1185742
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=7rqfbvnO_H0",
+      "title": "Slay the Spire: Metrics Driven Design and Balance",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 35.4,
+      "upload_date": "20190626",
+      "category": "pacing_tuning",
+      "priority": 1,
+      "why": "GDC 2019: tuning a combinatorial system from play metrics.",
+      "views": 168549
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=aX8f1lE09uY",
+      "title": "Balancing the Economy for Albion Online",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 56.8,
+      "upload_date": "20200306",
+      "category": "pacing_tuning",
+      "priority": 2,
+      "why": "GDC 2017: sources, sinks and market balance in a player-driven economy.",
+      "views": 29025
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=JMTo_FberLw",
+      "title": "Webinar: Building a game from start to finish using Machinations (Part 1: Game Mechanics)",
+      "channel": "Machinations",
+      "minutes": 60.7,
+      "upload_date": "20210204",
+      "category": "pacing_tuning",
+      "priority": 2,
+      "why": "Modeling resource flows and loops before tuning numbers.",
+      "views": 4215
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=X8nnCPl_uwc",
+      "title": "Balancing Nightmares: An AI Approach to Balance Games with Overwhelming Amounts of Data",
+      "channel": "GDC Festival of Gaming",
+      "minutes": 61.0,
+      "upload_date": "20210630",
+      "category": "pacing_tuning",
+      "priority": 3,
+      "why": "GDC 2019 (Square Enix): automated play to balance data-heavy games.",
+      "views": 15987
+    }
+  ],
+  "dropped_in_verification": [
+    {
+      "id": "8KWVX5bpMVw",
+      "title": "GDC 2017 Flash Forward: Using Predictive Text to Generate Lore in 'Caves of Qud'",
+      "reason": "1-minute trailer for a talk"
+    },
+    {
+      "id": "xqeHRFUUbx0",
+      "title": "[Game Mechanics] Chapter 1 - Introduction to Game Mechanics",
+      "reason": "introductory lecture, 137 views"
+    }
+  ]
+}
