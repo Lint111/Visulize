@@ -468,16 +468,8 @@ def _handle_rerun_stage(job_id: str, stage: str, storage: Storage) -> dict:
     }
 
 
-def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
-    """Extract missing keyframes again and redo everything built on those sections.
-
-    For jobs whose sections have empty keyframe folders. Each repaired section
-    gets a new analyze_frames task; its frame-built tasks and every job-wide
-    stage are replaced (kept in superseded_tasks.json) and cascade again.
-    """
-    from visulize.pipeline.runner import reextract_missing_keyframes
-    from visulize.work.scheduler import Scheduler, frame_rerun_task_ids
-
+def _repair_blocked(job_id: str, storage: Storage) -> dict | None:
+    """Why this job cannot be repaired now, or None."""
     if storage.load_job(job_id) is None:
         return {"error": f"Job {job_id} not found"}
     runner = _auto_runners.get(job_id)
@@ -485,14 +477,20 @@ def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
         return {"error": f"Job {job_id} has a running executor, stop it first"}
     if _registry.is_pipeline_active(job_id):
         return {"error": f"Job {job_id} is still in its download/extract pipeline"}
+    return None
 
-    frames = reextract_missing_keyframes(job_id, storage)
-    if not frames:
-        return {"job_id": job_id, "repaired_sections": [], "note": "No section was missing keyframes."}
+
+def _replace_job_stages(job_id: str, storage: Storage, section_indices, respawn, reason: str) -> dict:
+    """Replace the job-wide stages, and these sections' frame-built tasks, by what *respawn* creates.
+
+    *respawn* gets a Scheduler. When it creates nothing the job is left as it was.
+    Returns the replaced and spawned tasks, or an error.
+    """
+    from visulize.work.scheduler import Scheduler, frame_rerun_task_ids
 
     with storage.job_lock(job_id):
         tasks = storage.load_tasks(job_id)
-        replaced_ids = frame_rerun_task_ids(tasks, frames.keys())
+        replaced_ids = frame_rerun_task_ids(tasks, section_indices)
         replaced = [t for t in tasks if t.id in replaced_ids]
         busy = [t.id for t in replaced if t.status == TaskStatus.CLAIMED]
         if busy:
@@ -501,19 +499,68 @@ def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
         queue = WorkQueue(storage)
         scheduler = Scheduler(queue, storage)
         queue.set_scheduler(scheduler)
-        spawned = scheduler.respawn_visual_sections(job_id, frames)
+        spawned = respawn(scheduler)
         if not spawned:
             storage.save_tasks(job_id, tasks)
-            return {"error": "No analyze_frames task could be spawned, so nothing was changed."}
-        storage.archive_tasks(job_id, replaced, reason="repair_keyframes")
+            return {"replaced": [], "spawned": []}
+        storage.archive_tasks(job_id, replaced, reason=reason)
+    return {"replaced": replaced, "spawned": spawned}
 
+
+def _repair_report(job_id: str, sections, outcome: dict) -> dict:
     return {
         "job_id": job_id,
-        "repaired_sections": sorted(frames),
-        "frames": sum(len(v) for v in frames.values()),
-        "replaced": len(replaced),
-        "spawned": [{"id": t.id, "type": t.type.value, "section_index": t.section_index} for t in spawned],
+        "repaired_sections": sorted(sections),
+        "replaced": len(outcome["replaced"]),
+        "spawned": [
+            {"id": t.id, "type": t.type.value, "section_index": t.section_index} for t in outcome["spawned"]
+        ],
     }
+
+
+def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
+    """Extract missing keyframes again and redo everything built on those sections.
+
+    For jobs whose sections have empty keyframe folders. Each repaired section
+    gets a new analyze_frames task; its frame-built tasks and every job-wide
+    stage are replaced (kept in superseded_tasks.json) and cascade again.
+    """
+    from visulize.pipeline.runner import reextract_missing_keyframes
+
+    blocked = _repair_blocked(job_id, storage)
+    if blocked:
+        return blocked
+    frames = reextract_missing_keyframes(job_id, storage)
+    if not frames:
+        return {"job_id": job_id, "repaired_sections": [], "note": "No section was missing keyframes."}
+    outcome = _replace_job_stages(
+        job_id, storage, frames.keys(), lambda s: s.respawn_visual_sections(job_id, frames), "repair_keyframes",
+    )
+    if "error" in outcome:
+        return outcome
+    if not outcome["spawned"]:
+        return {"error": "No analyze_frames task could be spawned, so nothing was changed."}
+    return {**_repair_report(job_id, frames, outcome), "frames": sum(len(v) for v in frames.values())}
+
+
+def _handle_repair_sections(job_id: str, storage: Storage) -> dict:
+    """Create the section tasks a job lost, and redo the job-wide stages with them.
+
+    For jobs where a section has its inputs but no summary, annotation or
+    operations task, so the documents were compiled without it.
+    """
+    blocked = _repair_blocked(job_id, storage)
+    if blocked:
+        return blocked
+    outcome = _replace_job_stages(
+        job_id, storage, (), lambda s: s.respawn_lost_section_tasks(job_id), "repair_sections",
+    )
+    if "error" in outcome:
+        return outcome
+    if not outcome["spawned"]:
+        return {"job_id": job_id, "repaired_sections": [], "note": "No section was missing a task."}
+    sections = {t.section_index for t in outcome["spawned"] if t.section_index is not None}
+    return _repair_report(job_id, sections, outcome)
 
 
 def _handle_release_task(
@@ -1037,6 +1084,38 @@ async def repair_keyframes(
     storage = _get_storage()
     result = await asyncio.to_thread(_handle_repair_keyframes, job_id, storage)
     if executor and "error" not in result and result.get("repaired_sections"):
+        result["auto_execute"] = _handle_start_auto_runner(
+            job_id, storage, executor, model or None, None, timeout_seconds,
+        )
+    return result
+
+
+@mcp.tool()
+async def repair_sections(
+    job_id: str,
+    executor: str = "",
+    model: str = "",
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict:
+    """Add section results a finished job is missing, and rebuild its documents with them.
+
+    For jobs that lost tasks: an analyzed section without a summary, a section
+    without annotation, or an annotation without operations. Only the missing
+    section tasks are created; every job-wide stage is regenerated. Replaced tasks
+    are kept in superseded_tasks.json, and the artifacts are re-exported on completion.
+
+    Args:
+        job_id: Job to repair.
+        executor: "claude" or "codex" to run the new tasks now; empty leaves them
+            for an agent or a later run_job.
+        model: Model override for the executor.
+        timeout_seconds: Per-task CLI timeout for the executor.
+    """
+    if executor and executor not in BACKEND_NAMES:
+        return {"error": f"Unknown executor {executor!r}. Available: {', '.join(BACKEND_NAMES)}"}
+    storage = _get_storage()
+    result = _handle_repair_sections(job_id, storage)
+    if executor and result.get("repaired_sections"):
         result["auto_execute"] = _handle_start_auto_runner(
             job_id, storage, executor, model or None, None, timeout_seconds,
         )

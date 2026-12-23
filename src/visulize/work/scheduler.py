@@ -551,6 +551,42 @@ class Scheduler:
             spawned.extend(self._try_spawn_compile(job_id, self._storage.load_tasks(job_id)))
         return spawned
 
+    def respawn_lost_section_tasks(self, job_id: str) -> list[Task]:
+        """Create the per-section tasks that are missing although their inputs exist.
+
+        Covers an analyzed section without a summary task, a section with both
+        results but no annotation, and an annotation without its operations. The
+        caller removes the job-wide stages first; they cascade again at the end.
+        """
+        tasks = self._storage.load_tasks(job_id)
+        summarized = {t.section_index for t in tasks if t.type == TaskType.SUMMARIZE_TRANSCRIPT}
+        spawned: list[Task] = []
+        for t in tasks:
+            if t.type == TaskType.ANALYZE_FRAMES and t.section_index not in summarized:
+                summarized.add(t.section_index)
+                spawned.extend(self.spawn_initial_tasks(job_id, [{
+                    "index": t.section_index,
+                    "transcript": t.context.get("transcript", ""),
+                    "timestamp_range": t.context.get("timestamp_range", []),
+                }], text_only=True))
+        known = tasks + spawned  # kept up to date here: a long job's work log takes seconds to load
+        for t in tasks:
+            if t.status != TaskStatus.COMPLETED:
+                continue
+            if t.type == TaskType.SUMMARIZE_TRANSCRIPT:
+                new = self._try_spawn_annotate(job_id, known, t.section_index)
+            elif t.type == TaskType.ANNOTATE_SECTION:
+                new = self._try_spawn_extract_section_operations(job_id, known, t)
+            else:
+                continue
+            spawned.extend(new)
+            known.extend(new)
+        if spawned:
+            self._rebuild_topic_index(job_id, known)
+            # Only operations were missing: no annotation is left to start the job-wide stages.
+            spawned.extend(self._try_spawn_compile(job_id, known))
+        return spawned
+
     def _spawn_from_refined(self, job_id: str, refine_task: Task) -> list[Task]:
         """Spawn analyze + summarize pairs from REFINE_SCENES result.
 

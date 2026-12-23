@@ -690,6 +690,74 @@ class TestRepairKeyframes:
             server._auto_runners.pop(job.id, None)
 
 
+class TestRepairSections:
+    def _finished_job(self, tmp_path):
+        from visulize.work.scheduler import Scheduler
+
+        store, job = _ready_job_with_initial_tasks(tmp_path)
+        template = next(t for t in store.load_tasks(job.id) if t.type == TaskType.ANALYZE_FRAMES).context
+        Scheduler(WorkQueue(store), store).spawn_initial_tasks(job.id, [
+            {"index": i, "frame_paths": template["frame_paths"], "transcript": f"part {i}",
+             "timestamp_range": [i * 20.0, (i + 1) * 20.0]} for i in (1, 2, 3)
+        ])
+        assert _runner(store, job, FakeBackend()).run()["state"] == "completed"
+        return store, job
+
+    def _lose(self, store, job, lost):
+        store.save_tasks(job.id, [
+            t for t in store.load_tasks(job.id) if t.type not in lost.get(t.section_index, ())
+        ])
+
+    def test_lost_section_tasks_are_created_and_reach_the_documents(self, tmp_path):
+        from visulize.server import _handle_repair_sections
+
+        store, job = self._finished_job(tmp_path)
+        operations, annotation = TaskType.EXTRACT_SECTION_OPERATIONS, TaskType.ANNOTATE_SECTION
+        self._lose(store, job, {
+            1: {TaskType.SUMMARIZE_TRANSCRIPT, annotation, operations},
+            2: {annotation, operations},
+            3: {operations},
+        })
+        kept = {t.id for t in store.load_tasks(job.id) if t.section_index is not None}
+
+        result = _handle_repair_sections(job.id, store)
+
+        assert result["repaired_sections"] == [1, 2, 3]
+        assert {(s["type"], s["section_index"]) for s in result["spawned"]} == {
+            ("summarize_transcript", 1), ("annotate_section", 2), ("extract_section_operations", 3),
+        }
+        summary = next(t for t in store.load_tasks(job.id)
+                       if t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.section_index == 1)
+        assert summary.context["transcript"] == "part 1"
+        assert summary.context["timestamp_range"] == [20.0, 40.0]
+
+        assert _runner(store, job, FakeBackend()).run()["state"] == "completed"
+        tasks = store.load_tasks(job.id)
+        assert kept <= {t.id for t in tasks}  # finished section work is not redone
+        assert sorted(t.section_index for t in tasks if t.type == operations) == [0, 1, 2, 3]
+        compiled = [t for t in tasks if t.type == TaskType.COMPILE_SUMMARY]
+        assert [s["section_index"] for s in compiled[0].context["sections"]] == [0, 1, 2, 3]
+        assert len(compiled) == 1 and any(t.type == TaskType.COMPILE_DOCUMENTS for t in tasks)
+
+    def test_only_operations_lost_still_rebuilds_the_documents(self, tmp_path):
+        from visulize.server import _handle_repair_sections
+
+        store, job = self._finished_job(tmp_path)
+        self._lose(store, job, {3: {TaskType.EXTRACT_SECTION_OPERATIONS}})
+        assert _handle_repair_sections(job.id, store)["repaired_sections"] == [3]
+        assert _runner(store, job, FakeBackend()).run()["state"] == "completed"
+        assert any(t.type == TaskType.COMPILE_DOCUMENTS for t in store.load_tasks(job.id))
+
+    def test_a_complete_job_is_left_unchanged(self, tmp_path):
+        from visulize.server import _handle_repair_sections
+
+        store, job = self._finished_job(tmp_path)
+        before = [t.to_dict() for t in store.load_tasks(job.id)]
+        assert _handle_repair_sections(job.id, store)["repaired_sections"] == []
+        assert [t.to_dict() for t in store.load_tasks(job.id)] == before
+        assert not (store.get_job_dir(job.id) / "superseded_tasks.json").exists()
+
+
 def test_frame_analysis_falls_back_to_transcript_equations(tmp_path):
     """After a frame rerun the summary is already done: equations must still be extracted."""
     from visulize.work.scheduler import Scheduler

@@ -129,7 +129,7 @@ the principles reference is served by `search_knowledge` as a synthesis document
 pytest tests/ -x -q
 ```
 
-## MCP Tools (38)
+## MCP Tools (39)
 
 | Tool | Description |
 |------|-------------|
@@ -144,6 +144,7 @@ pytest tests/ -x -q
 | `stop_run` | Stop the built-in executor; claims return to pending |
 | `resume_job` | Continue a failed or interrupted video job from its last finished step |
 | `repair_keyframes` | Re-extract frames for sections that have none and redo their analysis |
+| `repair_sections` | Create section tasks a job lost and rebuild its documents with them |
 | `rerun_stage` | Regenerate a finished stage and everything built on it (after a prompt change) |
 | `distill_collection` | Distill several finished jobs into one agent skill |
 | `get_distillation` | Status and output paths of a distillation |
