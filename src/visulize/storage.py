@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from visulize.work.models import Job, Task, Section, JobStatus
@@ -71,6 +72,11 @@ class Storage:
                 pass
         return None
 
+    def save_ref_info(self, video_id: str, info: dict) -> None:
+        """Store yt-dlp info next to the cached transcript so a cache hit keeps the title."""
+        ref_dir = self.get_ref_dir(video_id)
+        self._atomic_write(ref_dir / f"{video_id}.info.json", json.dumps(info))
+
     def save_ref_transcript(self, video_id: str, transcript: dict) -> None:
         ref_dir = self.get_ref_dir(video_id)
         self._atomic_write(ref_dir / "transcript.json", json.dumps(transcript, indent=2))
@@ -113,8 +119,10 @@ class Storage:
 
         # Strategy 2: Local file path
         if not source.startswith("http"):
+            # A research topic can be longer than a file name may be: Path.exists
+            # raises on that, os.path.exists returns False.
             local = Path(source)
-            if local.exists() and local.suffix == ".mp4":
+            if local.suffix == ".mp4" and os.path.exists(local):
                 return local
 
         # Strategy 3: Scan job directory for .mp4 files
@@ -259,6 +267,22 @@ class Storage:
         except (json.JSONDecodeError, FileNotFoundError) as exc:
             logger.warning("Failed to read %s: %s", path, exc)
             return []
+
+    def archive_tasks(self, job_id: str, tasks: list[Task], reason: str) -> None:
+        """Append replaced tasks to superseded_tasks.json so a rerun never loses results."""
+        path = self.get_job_dir(job_id) / "superseded_tasks.json"
+        entries: list = []
+        if path.exists():
+            try:
+                entries = json.loads(path.read_text())
+            except json.JSONDecodeError as exc:
+                logger.warning("Resetting unreadable %s: %s", path, exc)
+        entries.append({
+            "archived_at": datetime.now(timezone.utc).isoformat(),
+            "reason": reason,
+            "tasks": [t.to_dict() for t in tasks],
+        })
+        self._atomic_write(path, json.dumps(entries, indent=2))
 
     def update_task(self, job_id: str, task: Task) -> None:
         tasks = self.load_tasks(job_id)

@@ -13,28 +13,70 @@ from visulize.pipeline.extract import (
 )
 
 
+def _fake_ffmpeg(video_seconds=None):
+    """Stand-in for ffmpeg: writes the output file unless the seek is past the end.
+
+    Real ffmpeg exits 0 without writing a file when ``-ss`` lands past the end
+    of the input, which is the case this models.
+    """
+    seeks = []
+
+    def run(cmd, **kwargs):
+        seek = float(cmd[cmd.index("-ss") + 1])
+        seeks.append(seek)
+        if video_seconds is None or seek < video_seconds:
+            Path(cmd[-1]).write_text("fake")
+
+    return run, seeks
+
+
 class TestExtractKeyframes:
     @patch("visulize.pipeline.extract.tracked_subprocess")
     def test_extracts_correct_number_of_frames(self, mock_run, tmp_path):
+        mock_run.side_effect, _ = _fake_ffmpeg()
         section = {"start": 10.0, "end": 40.0}
-        output_dir = tmp_path / "frames"
-        output_dir.mkdir()
-        for i in range(3):
-            (output_dir / f"frame_{i:03d}.png").write_text("fake")
-        frames = extract_keyframes(Path("video.mp4"), section, output_dir, max_frames=3)
+        frames = extract_keyframes(Path("video.mp4"), section, tmp_path / "frames", max_frames=3)
         assert len(frames) == 3
         assert mock_run.call_count == 3
 
     @patch("visulize.pipeline.extract.tracked_subprocess")
     def test_frame_timestamps_are_evenly_spaced(self, mock_run, tmp_path):
+        mock_run.side_effect, _ = _fake_ffmpeg()
         section = {"start": 0.0, "end": 40.0}
-        output_dir = tmp_path / "frames"
-        output_dir.mkdir()
-        for i in range(2):
-            (output_dir / f"frame_{i:03d}.png").write_text("fake")
-        frames = extract_keyframes(Path("video.mp4"), section, output_dir, max_frames=2)
+        frames = extract_keyframes(Path("video.mp4"), section, tmp_path / "frames", max_frames=2)
         assert abs(frames[0]["timestamp"] - 13.33) < 0.1
         assert abs(frames[1]["timestamp"] - 26.67) < 0.1
+
+    @patch("visulize.pipeline.extract.tracked_subprocess")
+    def test_chunk_seeks_relative_to_its_start(self, mock_run, tmp_path):
+        """A chunk of 240-480s starts at its own zero: seek within it, report source times."""
+        mock_run.side_effect, seeks = _fake_ffmpeg(video_seconds=240.0)
+        section = {"start": 240.0, "end": 480.0}
+        frames = extract_keyframes(
+            Path("chunk_001.mp4"), section, tmp_path / "frames", max_frames=3,
+            source_offset=240.0,
+        )
+        assert [round(s) for s in seeks] == [60, 120, 180]
+        assert [f["timestamp"] for f in frames] == [300.0, 360.0, 420.0]
+        assert all(Path(f["path"]).exists() for f in frames)
+
+    @patch("visulize.pipeline.extract.tracked_subprocess")
+    def test_frames_ffmpeg_did_not_write_are_left_out(self, mock_run, tmp_path):
+        """Seeking past the end writes nothing: those frames must not be reported."""
+        mock_run.side_effect, _ = _fake_ffmpeg(video_seconds=240.0)
+        section = {"start": 240.0, "end": 480.0}  # source times, but no offset given
+        frames = extract_keyframes(Path("chunk_001.mp4"), section, tmp_path / "frames", max_frames=3)
+        assert frames == []
+
+    @patch("visulize.pipeline.extract.tracked_subprocess")
+    def test_stale_frame_from_an_earlier_run_is_not_reported(self, mock_run, tmp_path):
+        mock_run.side_effect, _ = _fake_ffmpeg(video_seconds=0.0)  # writes nothing
+        output_dir = tmp_path / "frames"
+        output_dir.mkdir()
+        (output_dir / "frame_000.png").write_text("old")
+        frames = extract_keyframes(Path("video.mp4"), {"start": 0.0, "end": 10.0}, output_dir, max_frames=1)
+        assert frames == []
+        assert not (output_dir / "frame_000.png").exists()
 
 
 class TestAverageHash:

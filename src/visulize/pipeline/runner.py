@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import warnings
 from pathlib import Path
 
@@ -137,10 +138,9 @@ def _find_video(job_dir: Path, source: str, suffix: str = "") -> Path | None:
         if not suffix and "_lowres" in mp4.stem:
             continue
         return mp4
-    if not suffix:
-        local = Path(source)
-        if local.exists():
-            return local
+    # os.path.exists: Path.exists raises when source is a long research topic
+    if not suffix and os.path.exists(source):
+        return Path(source)
     return None
 
 
@@ -624,7 +624,7 @@ def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
         transcript = storage.load_ref_transcript(video_id)
         if transcript is not None:
             logger.info("[%s] Phase 1: reusing cached transcript for %s", job_id, video_id)
-            info = storage.get_ref_info(video_id) or {"title": "", "id": video_id}
+            info = storage.get_ref_info(video_id) or {"title": job.title or "", "id": video_id}
 
     if transcript is None:
         # No cached transcript — download low-res and transcribe
@@ -653,9 +653,11 @@ def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
         logger.info("[%s] Phase 1: transcribing", job_id)
         transcript = get_transcript(lowres_dir, video_path, whisper_model)
 
-        # Cache transcript in ref_assets for future reuse
+        # Cache transcript (and the info that carries the title) in ref_assets for future reuse
         if video_id is not None:
             storage.save_ref_transcript(video_id, transcript)
+            if info.get("title") and storage.get_ref_info(video_id) is None:
+                storage.save_ref_info(video_id, info)
     else:
         # Label the job directory with cached title
         title = info.get("title", "")
@@ -827,7 +829,11 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
         if chunk_section is not None:
             sec_dir = job_dir / "sections" / f"{chunk_idx:03d}" / "keyframes"
             sec_dir.mkdir(parents=True, exist_ok=True)
-            frames = extract_keyframes(chunk_path, chunk_section, sec_dir, max_frames=max_frames)
+            # A downloaded chunk starts at its own zero, not at chunk_start.
+            frames = extract_keyframes(
+                chunk_path, chunk_section, sec_dir, max_frames=max_frames,
+                source_offset=chunk_start,
+            )
             frame_paths = [f["path"] for f in frames]
 
             # Spawn visual tasks for this section
@@ -861,3 +867,54 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
     job.update_status(JobStatus.READY, progress=1.0)
     storage.save_job(job)
     logger.info("[%s] Progressive pipeline complete", job_id)
+
+
+def reextract_missing_keyframes(job_id: str, storage: Storage) -> dict[int, list[str]]:
+    """Extract keyframes again for sections whose keyframe folder has no frames.
+
+    Repairs jobs whose chunked download wrote no frames past the first section
+    (keyframes were seeked at source time inside chunks that start at zero).
+    Uses the job's high-res chunk for the section, or the cached full video.
+    Section times come from each section's summarize_transcript task.
+    Returns the new frame paths by section index, for sections that got frames.
+    """
+    from visulize.config import DEFAULTS
+    from visulize.work.models import TaskStatus
+
+    job = storage.load_job(job_id)
+    if job is None:
+        return {}
+    job_dir = storage.get_job_dir(job_id)
+    max_frames = job.options.get("max_frames", DEFAULTS["max_frames"])
+    video_id = extract_video_id(job.source)
+    full_video = storage.get_ref_video_path(video_id) if video_id and storage.has_ref_video(video_id) else None
+
+    ranges = {
+        t.section_index: t.context.get("timestamp_range") or []
+        for t in storage.load_tasks(job_id)
+        if t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.status == TaskStatus.COMPLETED
+    }
+    repaired: dict[int, list[str]] = {}
+    for idx, ts_range in sorted(ranges.items()):
+        if idx is None or len(ts_range) != 2:
+            continue
+        sec_dir = job_dir / "sections" / f"{idx:03d}" / "keyframes"
+        if any(sec_dir.glob("frame_*.png")):
+            continue
+        start, end = float(ts_range[0]), float(ts_range[1])
+        chunk = job_dir / "highres_chunks" / f"chunk_{idx:03d}.mp4"
+        if chunk.exists():
+            video, offset = chunk, start
+        elif full_video is not None:
+            video, offset = full_video, 0.0
+        else:
+            logger.warning("[%s] Section %d has no frames and no video to extract them from", job_id, idx)
+            continue
+        frames = extract_keyframes(
+            video, {"start": start, "end": end}, sec_dir,
+            max_frames=max_frames, source_offset=offset,
+        )
+        if frames:
+            repaired[idx] = [f["path"] for f in frames]
+    logger.info("[%s] Re-extracted keyframes for sections %s", job_id, sorted(repaired))
+    return repaired

@@ -309,6 +309,47 @@ class TestProgressivePipeline:
         assert "sections" in manifest
         assert manifest["video_meta"]["title"] == "Test"
 
+    def test_cached_transcript_keeps_video_title(self, tmp_path, monkeypatch):
+        """A second job on the same video reuses the transcript cache and still gets the title."""
+        store = Storage(data_dir=str(tmp_path / "data"))
+        source = "https://youtube.com/watch?v=abcdefghijk"
+        first = Job.create(source=source)
+        store.save_job(first)
+        lowres_dir = store.get_job_dir(first.id) / "lowres"
+        lowres_dir.mkdir(parents=True)
+        (lowres_dir / "abcdefghijk_lowres.mp4").write_bytes(b"fake video")
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.download_lowres",
+            lambda *a, **kw: {"id": "abcdefghijk", "title": "Real Video Title"},
+        )
+        monkeypatch.setattr(
+            "visulize.pipeline.runner.get_transcript",
+            lambda *a, **kw: {"language": "en", "segments": [{"start": 0, "end": 60, "text": "Hi"}]},
+        )
+        from visulize.pipeline.runner import _run_progressive_phase1
+        _run_progressive_phase1(first.id, store)
+
+        def no_download(*a, **kw):
+            raise AssertionError("cache hit must not download again")
+
+        monkeypatch.setattr("visulize.pipeline.runner.download_lowres", no_download)
+        second = Job.create(source=source)
+        store.save_job(second)
+        _run_progressive_phase1(second.id, store)
+
+        assert store.load_manifest(second.id)["video_meta"]["title"] == "Real Video Title"
+
+    def test_cached_transcript_without_info_falls_back_to_job_title(self, tmp_path, monkeypatch):
+        store = Storage(data_dir=str(tmp_path / "data"))
+        source = "https://youtube.com/watch?v=abcdefghijk"
+        store.save_ref_transcript(
+            "abcdefghijk", {"language": "en", "segments": [{"start": 0, "end": 60, "text": "Hi"}]})
+        job = Job.create(source=source, title="Title From Source Set")
+        store.save_job(job)
+        from visulize.pipeline.runner import _run_progressive_phase1
+        _run_progressive_phase1(job.id, store)
+        assert store.load_manifest(job.id)["video_meta"]["title"] == "Title From Source Set"
+
     def test_phase2_downloads_chunks_and_spawns_visual(self, tmp_path, monkeypatch):
         """Phase 2 should download chunks and spawn ANALYZE_FRAMES tasks."""
         store = Storage(data_dir=str(tmp_path / "data"))

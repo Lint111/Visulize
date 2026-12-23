@@ -25,6 +25,16 @@ class TestStorage:
         store = Storage(data_dir=tmp_path / "data")
         assert store.load_job("nonexistent") is None
 
+    def test_long_topic_source_is_not_a_video_path(self, tmp_path):
+        """Research jobs keep their topic in source; it can be longer than a file name may be."""
+        from visulize.pipeline.runner import _find_video
+
+        store = Storage(data_dir=tmp_path / "data")
+        job = Job.create(source="procedural leaf textures " * 40)
+        store.save_job(job)
+        assert store.get_video_path(job.id) is None
+        assert _find_video(store.get_job_dir(job.id), job.source) is None
+
     def test_list_jobs(self, tmp_path):
         store = Storage(data_dir=tmp_path / "data")
         j1 = Job.create(source="a.mp4")
