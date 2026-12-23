@@ -14,8 +14,14 @@ Start background video processing.
 | `url_or_path` | string | yes | YouTube URL or local video file path |
 | `options` | dict | no | Override defaults (whisper_model, max_frames, chunk_seconds, etc.) |
 | `preset` | string | no | Named preset: "fast", "default", "detailed", "ultra" |
+| `force_new` | bool | no | Process the video again in a new job although one exists (default false) |
 
-**Returns:** `{"job_id": "abc123def456", "status": "downloading"}`
+**Returns:** `{"job_id": "abc123def456", "status": "downloading", "existing_job": false}`
+
+If the video already has a job, nothing is started and that job's status is returned with
+`"existing_job": true`, also when it failed or is half done. Videos are matched by video id, so
+`youtu.be/ID`, `watch?v=ID` and URLs with extra parameters are the same video. Continue a failed
+job with `resume_job`. `submit_job` follows the same rule for video sources.
 
 **Options dict keys:**
 - `whisper_model` (str): Whisper model size — "tiny", "base", "small", "medium", "large"

@@ -134,7 +134,7 @@ pytest tests/ -x -q
 | Tool | Description |
 |------|-------------|
 | **Pipeline** | |
-| `submit_video` | Start background video processing (YouTube URL or local file) |
+| `submit_video` | Start background video processing (YouTube URL or local file); returns the existing job if the video has one, unless `force_new=true` |
 | `get_job_status` | Check processing progress and task counts |
 | `list_jobs` | List all tracked jobs with status |
 | `cancel_job` | Cancel a running pipeline |

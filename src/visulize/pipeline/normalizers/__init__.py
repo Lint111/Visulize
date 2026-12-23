@@ -16,7 +16,11 @@ __all__ = ["NormalizedSource", "detect_source_type"]
 _VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
 _TEXT_EXTENSIONS = {".md", ".txt", ".rst"}
 _WEB_EXTENSIONS = {".html", ".htm"}
-_VIDEO_HOSTS = {"youtube.com", "www.youtube.com", "youtu.be", "vimeo.com", "www.vimeo.com"}
+YOUTUBE_HOSTS = frozenset({
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+    "youtube-nocookie.com", "www.youtube-nocookie.com", "youtu.be", "www.youtu.be",
+})
+_VIDEO_HOSTS = YOUTUBE_HOSTS | {"vimeo.com", "www.vimeo.com"}
 
 
 def detect_source_type(source: str) -> str:

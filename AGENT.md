@@ -32,7 +32,7 @@ Waves 1-2 are parallelizable across sections. Waves 3-4 are serial single-instan
 ### Job lifecycle
 | Tool | Purpose |
 |------|---------|
-| `submit_video(url_or_path, options?)` | Start processing. Returns `job_id`. |
+| `submit_video(url_or_path, options?, force_new?)` | Start processing. Returns `job_id`. A video that already has a job returns that job (`existing_job: true`) unless `force_new=true`. |
 | `get_job_status(job_id)` | Check progress. Wait for `status: "ready"`. |
 | `list_jobs()` | List all jobs with status. |
 

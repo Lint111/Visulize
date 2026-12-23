@@ -795,13 +795,79 @@ def _build_synthesis_search_index(storage: Storage, slug: str, topic: str) -> No
 # --- MCP Tool Definitions ---
 
 
+def _video_key(source: str) -> str:
+    """What makes two submissions the same video: its id, whatever form the URL takes."""
+    from urllib.parse import urlparse
+    from visulize.pipeline.acquire import extract_video_id
+    from visulize.pipeline.normalizers import YOUTUBE_HOSTS
+
+    video_id = extract_video_id(source)
+    if video_id is None:
+        return str(Path(source).resolve())
+    host = urlparse(source).hostname or ""
+    return f"{'youtube' if host in YOUTUBE_HOSTS else host}:{video_id}"
+
+
+def _find_video_job(source: str, storage: Storage) -> Job | None:
+    """The existing job for this video: a finished one first, then an active, then a failed one."""
+    key = _video_key(source)
+    jobs = [
+        j for j in storage.list_jobs()
+        if j.options.get("mode", "video") == "video" and _video_key(j.source) == key
+    ]
+    rank = {JobStatus.READY: 2, JobStatus.ERROR: 0}
+    return max(jobs, key=lambda j: (rank.get(j.status, 1), j.updated_at), default=None)
+
+
+def _handle_submit(
+    source: str, mode: str, options: dict, title: str | None, storage: Storage, *, force_new: bool = False,
+) -> dict:
+    """Create a job and start its pipeline: the only place that does.
+
+    A video that already has a job is not processed again unless *force_new*: the
+    existing job is reported, whatever its state, and nothing is started.
+    """
+    from visulize.pipeline.research_runner import run_direct_normalize, start_research_pipeline
+    from visulize.pipeline.runner import run_progressive_pipeline
+
+    if mode == "video" and not force_new:
+        existing = _find_video_job(source, storage)
+        if existing is not None:
+            return {
+                **_handle_get_job_status(existing.id, storage),
+                "existing_job": True,
+                "note": (
+                    "This video already has a job, so no new one was started. Continue a failed job with "
+                    "resume_job, run open tasks with run_job, or pass force_new=true to process it again."
+                ),
+            }
+
+    title = title or _auto_title(source, mode)
+    job = Job.create(source=source, options=options, title=title)
+    storage.save_job(job)
+    storage.set_job_label(job.id, title)  # readable directory name
+    pipeline = {"video": run_progressive_pipeline, "research": start_research_pipeline}.get(mode, run_direct_normalize)
+    _registry.register_pipeline(job.id, _executor.submit(pipeline, job.id, storage))
+    logger.info("Submitted %s job %s (%s): %s", mode, job.id, title, source)
+    response = {"job_id": job.id, "title": title, "mode": mode, "status": str(job.status), "existing_job": False}
+    auto = _start_auto_runner_from_options(job.id, storage, options)
+    if auto is not None:
+        response["auto_execute"] = auto
+    return response
+
+
 @mcp.tool()
 async def submit_video(
     url_or_path: str,
     options: dict | None = None,
     preset: str | None = None,
+    force_new: bool = False,
 ) -> dict:
-    """Start background video processing.
+    """Start background video processing, unless this video already has a job.
+
+    Videos are matched by video id, so every URL form of one video counts as the
+    same. When a job exists, finished, running or failed, its id and status come
+    back with existing_job=true and nothing is started.
 
     Args:
         url_or_path: YouTube URL or local video file path.
@@ -813,31 +879,13 @@ async def submit_video(
                  are needed.  Env: VISULIZE_AUTO_EXECUTE.
         preset: Named quality preset — "fast", "default", "detailed", or "ultra".
                 Merged on top of environment defaults, overridden by explicit options.
+        force_new: Process the video again in a new job although one exists.
     """
     from visulize.config import resolve_options
 
-    storage = _get_storage()
-    resolved = resolve_options(options, preset)
-    title = _auto_title(url_or_path, "video")
-    job = Job.create(source=url_or_path, options=resolved, title=title)
-    storage.save_job(job)
-    storage.set_job_label(job.id, title)
-    loop = asyncio.get_event_loop()
-    # Always use progressive pipeline — downloads low-res first for fast
-    # transcription, then fetches high-res chunks progressively.
-    from visulize.pipeline.runner import run_progressive_pipeline
-    future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
-    _registry.register_pipeline(job.id, future)
-    logger.info(
-        "Submitted job %s (%s): %s (preset=%s, chunk_seconds=%s, max_frames=%s)",
-        job.id, title, url_or_path,
-        preset, resolved.get("chunk_seconds"), resolved.get("max_frames"),
+    return _handle_submit(
+        url_or_path, "video", resolve_options(options, preset), None, _get_storage(), force_new=force_new,
     )
-    response = {"job_id": job.id, "title": title, "status": "downloading"}
-    auto = _start_auto_runner_from_options(job.id, storage, resolved)
-    if auto is not None:
-        response["auto_execute"] = auto
-    return response
 
 
 @mcp.tool()
@@ -848,8 +896,12 @@ async def submit_job(
     options: dict | None = None,
     preset: str | None = None,
     title: str | None = None,
+    force_new: bool = False,
 ) -> dict:
     """Start processing any source -- video, PDF, web page, text, or research topic.
+
+    A video that already has a job is not processed again: that job's id and
+    status come back with existing_job=true (see submit_video).
 
     Args:
         source: URL, file path, or topic string for research mode.
@@ -859,11 +911,11 @@ async def submit_job(
                  auto_execute="claude"|"codex" makes the server run every task itself.
         preset: Quality preset -- "fast", "default", "detailed", "ultra".
         title: Human-readable job name. Auto-generated from source if omitted.
+        force_new: Process a video again in a new job although one exists.
     """
     from visulize.config import resolve_options
     from visulize.pipeline.normalizers import detect_source_type
 
-    storage = _get_storage()
     if mode == "auto":
         source_type = detect_source_type(source)
         if source_type == "topic":
@@ -876,34 +928,7 @@ async def submit_job(
     resolved["mode"] = mode
     resolved["budget"] = budget
 
-    # Auto-generate title if not provided
-    if title is None:
-        title = _auto_title(source, mode)
-
-    job = Job.create(source=source, options=resolved, title=title)
-    storage.save_job(job)
-
-    # Label the directory with a readable slug
-    storage.set_job_label(job.id, title)
-    loop = asyncio.get_event_loop()
-    if mode == "video":
-        from visulize.pipeline.runner import run_progressive_pipeline
-
-        future = loop.run_in_executor(_executor, run_progressive_pipeline, job.id, storage)
-    elif mode == "research":
-        from visulize.pipeline.research_runner import start_research_pipeline
-
-        future = loop.run_in_executor(_executor, start_research_pipeline, job.id, storage)
-    else:
-        from visulize.pipeline.research_runner import run_direct_normalize
-
-        future = loop.run_in_executor(_executor, run_direct_normalize, job.id, storage)
-    _registry.register_pipeline(job.id, future)
-    response = {"job_id": job.id, "title": title, "mode": mode, "status": "started"}
-    auto = _start_auto_runner_from_options(job.id, storage, resolved)
-    if auto is not None:
-        response["auto_execute"] = auto
-    return response
+    return _handle_submit(source, mode, resolved, title, _get_storage(), force_new=force_new)
 
 
 @mcp.tool()
