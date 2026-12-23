@@ -37,9 +37,6 @@ mcp = FastMCP("visulize")
 _max_workers = int(os.environ.get("VISULIZE_MAX_WORKERS", "8"))
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=_max_workers)
 
-_job_locks: dict[str, threading.Lock] = {}
-_locks_lock = threading.Lock()
-
 DATA_DIR = Path(os.environ.get("VISULIZE_DATA_DIR", "./data"))
 
 # Initialize process registry + recover stale jobs from previous crashes
@@ -49,14 +46,6 @@ _recovered = _registry.recover_stale_jobs(_startup_storage)
 if _recovered:
     logger.info("Recovered %d stale jobs on startup: %s", len(_recovered), _recovered)
 del _startup_storage, _recovered
-
-
-def _get_job_lock(job_id: str) -> threading.Lock:
-    """Get or create a per-job lock for concurrent access protection."""
-    with _locks_lock:
-        if job_id not in _job_locks:
-            _job_locks[job_id] = threading.Lock()
-        return _job_locks[job_id]
 
 
 def _get_storage() -> Storage:
@@ -167,7 +156,7 @@ def _handle_start_auto_runner(
             job_id,
             storage,
             backend,
-            _get_job_lock(job_id),
+            storage.job_lock(job_id),
             concurrency=concurrency or DEFAULT_CONCURRENCY,
             timeout=timeout or DEFAULT_TIMEOUT_SECONDS,
             pipeline_done=lambda: not _registry.is_pipeline_active(job_id),
@@ -178,6 +167,27 @@ def _handle_start_auto_runner(
         threading.Thread(target=runner.run, name=f"auto-runner-{job_id}", daemon=True).start()
     logger.info("Auto-execute started for job %s with %s (model=%s)", job_id, executor, model)
     return {"job_id": job_id, "already_running": False, **runner.stats.to_dict()}
+
+
+def _handle_resume_job(job_id: str, storage: Storage) -> dict:
+    """Run a failed or interrupted job's pipeline from where it stopped."""
+    from visulize.pipeline.runner import resume_pipeline
+
+    job = storage.load_job(job_id)
+    if job is None:
+        return {"error": f"Job {job_id} not found"}
+    if _registry.is_pipeline_active(job_id):
+        return {"error": f"Job {job_id} is still in its download/extract pipeline"}
+    if job.status != JobStatus.ERROR:
+        return {"error": f"Job {job_id} has not failed (status {job.status}); use run_job to run its tasks"}
+    if job.options.get("mode", "video") != "video":
+        return {"error": f"Job {job_id} is not a video job; submit it again"}
+    future = _executor.submit(
+        resume_pipeline, job_id, storage,
+        on_started=lambda: _start_auto_runner_from_options(job_id, storage, job.options),
+    )
+    _registry.register_pipeline(job_id, future)
+    return {"job_id": job_id, "status": "resuming", "previous_error": job.error}
 
 
 def _handle_stop_auto_runner(job_id: str) -> dict:
@@ -223,7 +233,7 @@ def _handle_list_jobs(storage: Storage) -> list[dict]:
 
 
 def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool = False, claim_timeout_minutes: float = 0) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         tasks = queue.poll(job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes)
 
@@ -249,7 +259,7 @@ def _handle_poll_work(job_id: str, limit: int, storage: Storage, compact: bool =
 
 
 def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: bool = False, agent_model: str | None = None) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         task = queue.claim(task_id, job_id, agent_model=agent_model)
         if compact:
@@ -263,7 +273,7 @@ def _handle_claim_task(task_id: str, job_id: str, storage: Storage, compact: boo
 
 
 def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage, compact: bool = False, agent_model: str | None = None) -> list[dict]:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         claimed = queue.batch_claim(task_ids, job_id, agent_model=agent_model)
         if compact:
@@ -278,7 +288,7 @@ def _handle_batch_claim(task_ids: list[str], job_id: str, storage: Storage, comp
 def _handle_submit_result(
     task_id: str, job_id: str, result: dict, storage: Storage
 ) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         from visulize.work.orchestrator import TaskOrchestrator
         orchestrator = TaskOrchestrator.from_storage(storage)
         response = orchestrator.submit_result(task_id, job_id, result)
@@ -305,7 +315,7 @@ def _handle_unclaim_task(task_id: str, job_id: str, storage: Storage) -> dict:
 
 
 def _handle_batch_unclaim(task_ids: list[str], job_id: str, storage: Storage) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         unclaimed = queue.batch_unclaim(task_ids, job_id)
         return {
@@ -317,7 +327,7 @@ def _handle_batch_unclaim(task_ids: list[str], job_id: str, storage: Storage) ->
 def _handle_batch_submit(
     submissions: list[dict], job_id: str, storage: Storage
 ) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         from visulize.work.orchestrator import TaskOrchestrator
         orchestrator = TaskOrchestrator.from_storage(storage)
         return orchestrator.batch_submit(submissions, job_id)
@@ -354,7 +364,7 @@ def _handle_poll_and_claim(
     job_id: str, limit: int, storage: Storage, compact: bool = False,
     claim_timeout_minutes: float = 0, agent_model: str | None = None,
 ) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         claimed = queue.poll_and_claim(
             job_id, limit=limit, claim_timeout_minutes=claim_timeout_minutes,
@@ -384,7 +394,7 @@ def _handle_poll_and_claim(
 def _handle_revert_task(
     task_id: str, job_id: str, cascade: bool, storage: Storage,
 ) -> dict:
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         queue = WorkQueue(storage)
         reverted = queue.revert_task(task_id, job_id)
 
@@ -424,7 +434,7 @@ def _handle_rerun_stage(job_id: str, stage: str, storage: Storage) -> dict:
     if storage.load_job(job_id) is None:
         return {"error": f"Job {job_id} not found"}
 
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         tasks = storage.load_tasks(job_id)
         # Equations may never have been extracted at all; that is a reason to rerun them.
         if task_type != TaskType.EXTRACT_EQUATIONS and not any(t.type == task_type for t in tasks):
@@ -480,7 +490,7 @@ def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
     if not frames:
         return {"job_id": job_id, "repaired_sections": [], "note": "No section was missing keyframes."}
 
-    with _get_job_lock(job_id):
+    with storage.job_lock(job_id):
         tasks = storage.load_tasks(job_id)
         replaced_ids = frame_rerun_task_ids(tasks, frames.keys())
         replaced = [t for t in tasks if t.id in replaced_ids]
@@ -924,6 +934,20 @@ async def run_job(
     return _handle_start_auto_runner(
         job_id, _get_storage(), executor, model or None, concurrency, timeout_seconds,
     )
+
+
+@mcp.tool()
+async def resume_job(job_id: str) -> dict:
+    """Resume a video job whose download/extract pipeline failed or was interrupted.
+
+    Continues from the last finished step: cached transcripts, finished chunks and
+    completed tasks are kept. If the job was submitted with auto_execute, its
+    tasks run again too; otherwise use run_job or poll_work. Check get_job_status.
+
+    Args:
+        job_id: Job in status "error".
+    """
+    return _handle_resume_job(job_id, _get_storage())
 
 
 @mcp.tool()

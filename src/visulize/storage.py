@@ -7,12 +7,18 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from visulize.work.models import Job, Task, Section, JobStatus
 
 logger = logging.getLogger("visulize.storage")
+
+
+# One re-entrant lock per job, shared by every Storage on the same data directory.
+_job_locks: dict[tuple[str, str], threading.RLock] = {}
+_job_locks_guard = threading.Lock()
 
 
 def _slugify(text: str, max_len: int = 50) -> str:
@@ -28,6 +34,16 @@ class Storage:
     def __init__(self, data_dir: Path | str):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def job_lock(self, job_id: str) -> threading.RLock:
+        """The lock that every read-modify-write of this job's files must hold.
+
+        The download pipeline creates tasks while the executor claims and submits
+        them; without one shared lock the later save drops the other's tasks.
+        """
+        key = (str(self.data_dir.resolve()), job_id)
+        with _job_locks_guard:
+            return _job_locks.setdefault(key, threading.RLock())
 
     # --- Shared reference assets ---
 

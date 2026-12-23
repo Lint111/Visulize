@@ -102,13 +102,34 @@ lets the cascade spawn the next stage. When the last task completes it exports t
 `stop_run(job_id)` stops it and returns its claims to the queue. Outside agents can still
 claim tasks alongside it.
 
+After a prompt change, `rerun_stage(job_id, "extract_knowledge", executor="codex")` regenerates
+that stage and everything built on it (operations, documents) from the job's existing inputs;
+the replaced tasks are kept in `superseded_tasks.json` and the artifacts are re-exported.
+
+### Distill many videos into one skill
+
+```
+distill_collection(job_ids=[...], goal="Authoring spaceship designs: form, function, pipeline",
+                   slug="ship-design", executor="codex")
+get_distillation("ship-design")   # state -> "completed", skill_dir -> .../synthesis/ship-design/skill
+```
+
+Gathers each job's summary, principles, patterns, skill tree and demonstrated workflows, merges
+them into a catalog in which every example cites its source video (batched and merged when there
+are many sources), then composes one agent skill: `SKILL.md` (when to use, workflow, rules,
+review checklists, pitfalls, vocabulary, gaps) plus `references/principles.md` and
+`references/sources.md`. Citations to unknown sources and links to unknown catalog entries are
+dropped before rendering. The `skill/` folder can be copied into a skills directory as is, and
+the principles reference is served by `search_knowledge` as a synthesis document. CLI:
+`python -m visulize.distill "<goal>" <job_id>... --slug ship-design --executor codex`.
+
 ### Run tests
 
 ```bash
 pytest tests/ -x -q
 ```
 
-## MCP Tools (30)
+## MCP Tools (38)
 
 | Tool | Description |
 |------|-------------|
@@ -121,6 +142,11 @@ pytest tests/ -x -q
 | `resume_pipeline` | Resume a failed pipeline from the last completed stage |
 | `run_job` | Server executes the job's tasks itself via `claude -p` or `codex exec` |
 | `stop_run` | Stop the built-in executor; claims return to pending |
+| `resume_job` | Continue a failed or interrupted video job from its last finished step |
+| `repair_keyframes` | Re-extract frames for sections that have none and redo their analysis |
+| `rerun_stage` | Regenerate a finished stage and everything built on it (after a prompt change) |
+| `distill_collection` | Distill several finished jobs into one agent skill |
+| `get_distillation` | Status and output paths of a distillation |
 | **Task Management** | |
 | `poll_work` | Get pending tasks with satisfied dependencies |
 | `claim_task` | Claim a single task for processing |

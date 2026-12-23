@@ -9,7 +9,7 @@ from visulize.storage import Storage
 from visulize.topic_index import TopicIndex
 from visulize.operation_index import OperationIndex
 from visulize.work.queue import WorkQueue
-from visulize.work.models import Task, TaskType, TaskStatus
+from visulize.work.models import JobStatus, Task, TaskType, TaskStatus
 from visulize.work.schemas import is_shader_graph
 
 logger = logging.getLogger("visulize.scheduler")
@@ -196,6 +196,9 @@ _SECTION_SIDE_STAGES = frozenset({
     TaskType.EXTRACT_EQUATIONS,
     TaskType.DERIVE_SHADER_MATH,
 })
+
+# The two per-section stages annotate_section is built on.
+_SECTION_INPUT_STAGES = frozenset({TaskType.ANALYZE_FRAMES, TaskType.SUMMARIZE_TRANSCRIPT})
 
 
 def _is_text_equation_task(task: Task) -> bool:
@@ -503,12 +506,16 @@ class Scheduler:
         Used by the progressive pipeline Phase 2 to unlock visual analysis
         as high-res chunks become available.
         """
+        analyzed = {
+            t.section_index for t in self._storage.load_tasks(job_id)
+            if t.type == TaskType.ANALYZE_FRAMES
+        }
         created = []
         for section in sections:
             kf = section.get("keyframe_paths", [])
-            if not kf:
-                continue
             idx = section["index"]
+            if not kf or idx in analyzed:  # analyzed: spawned before an interrupted run resumed
+                continue
             t = self._queue.create_task(
                 job_id, TaskType.ANALYZE_FRAMES,
                 section_index=idx,
@@ -522,6 +529,27 @@ class Scheduler:
             )
             created.append(t)
         return created
+
+    def _frames_pending(self, job_id: str, section_index: int | None = None) -> bool:
+        """Whether the download pipeline still owes frames to this section (or to any)."""
+        job = self._storage.load_job(job_id)
+        if job is None or job.status == JobStatus.READY or not job.highres_chunks:
+            return False
+        waiting = set(range(job.highres_chunks.get("total", 0))) - set(job.highres_chunks.get("ready") or [])
+        return bool(waiting) if section_index is None else section_index in waiting
+
+    def release_sections(self, job_id: str, section_indices: list[int]) -> list[Task]:
+        """Continue sections whose frame extraction has just been marked done.
+
+        A section that got no frames has no analyze_frames task to trigger its
+        annotation, so a summary that completed earlier is picked up here.
+        """
+        spawned: list[Task] = []
+        with self._storage.job_lock(job_id):
+            for idx in section_indices:
+                spawned.extend(self._try_spawn_annotate(job_id, self._storage.load_tasks(job_id), idx))
+            spawned.extend(self._try_spawn_compile(job_id, self._storage.load_tasks(job_id)))
+        return spawned
 
     def _spawn_from_refined(self, job_id: str, refine_task: Task) -> list[Task]:
         """Spawn analyze + summarize pairs from REFINE_SCENES result.
@@ -648,8 +676,8 @@ class Scheduler:
         fresh = next((t for t in tasks if t.id == completed_task.id), completed_task)
         if fresh.status == TaskStatus.FAILED:
             # Nothing is built on a failed task, but the job-wide stages wait
-            # for every side task to finish one way or the other.
-            if fresh.type in _SECTION_SIDE_STAGES:
+            # for every section task to finish one way or the other.
+            if fresh.type in _SECTION_SIDE_STAGES | _SECTION_INPUT_STAGES:
                 return self._try_spawn_compile(job_id, tasks)
             return []
         self._update_topic_index(job_id, fresh)
@@ -729,7 +757,8 @@ class Scheduler:
 
         For video sources: requires both analyze_frames + summarize_transcript.
         For text-only sources (research): summarize_transcript alone is sufficient
-        when no analyze_frames task exists for the section.
+        when no analyze_frames task exists for the section and none is coming
+        from a download that is still running.
         """
         section_tasks = [t for t in tasks if t.section_index == section_index]
         has_analyze_task = any(
@@ -749,6 +778,8 @@ class Scheduler:
         )
         # Text-only: summarize alone is enough; video: need both
         ready = summarize_done and (analyze_done or not has_analyze_task)
+        if ready and not already_exists and not analyze_done and self._frames_pending(job_id, section_index):
+            return []  # release_sections or the frame analysis spawns it
         if ready and not already_exists:
             summarize_result = next(
                 t.result for t in section_tasks
@@ -1145,12 +1176,13 @@ class Scheduler:
         annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
         if not annotate_tasks:
             return []
-        side_running = any(
-            t.type in _SECTION_SIDE_STAGES and t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+        section_running = any(
+            t.type in _SECTION_SIDE_STAGES | _SECTION_INPUT_STAGES
+            and t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
             for t in tasks
         )
-        if side_running:
-            return []  # spawned again when the last side task completes
+        if section_running or self._frames_pending(job_id):
+            return []  # spawned again when the last section task completes
         all_done = all(t.status == TaskStatus.COMPLETED for t in annotate_tasks)
         already_consolidating = any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks)
         already_compiling = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)

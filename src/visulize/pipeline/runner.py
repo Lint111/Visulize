@@ -6,6 +6,7 @@ import logging
 import os
 import warnings
 from pathlib import Path
+from typing import Callable
 
 from visulize import __version__
 from visulize.storage import Storage
@@ -17,7 +18,7 @@ from visulize.pipeline.acquire import (
 )
 from visulize.pipeline.segment import detect_scenes, build_sections
 from visulize.pipeline.extract import extract_keyframes
-from visulize.process_registry import set_current_job
+from visulize.process_registry import pipeline_claim, set_current_job
 
 logger = logging.getLogger("visulize.runner")
 
@@ -477,13 +478,14 @@ def _extract_and_spawn_all(
 def resume_pipeline(
     job_id: str,
     storage: Storage,
-    process_registry=None,
+    on_started: Callable[[], object] | None = None,
 ) -> dict:
     """Resume a failed pipeline from the last completed stage.
 
     Inspects which artifacts already exist for *job_id* and restarts the
     progressive pipeline from the appropriate point.  Only jobs in ERROR
-    state can be resumed.
+    state can be resumed; a server marks interrupted jobs as such on startup.
+    *on_started* is called once the job has left ERROR, before the work begins.
 
     Returns a dict describing what was resumed::
 
@@ -495,83 +497,44 @@ def resume_pipeline(
     if job.status != JobStatus.ERROR:
         raise ValueError(f"Job {job_id} is not in ERROR state (status={job.status})")
 
-    # Detect last completed stage by checking existing artifacts
+    # Progressive jobs keep their transcript in ref_assets, not in the job directory.
     transcript = storage.load_transcript(job_id)
-    manifest = storage.load_manifest(job_id)
+    video_id = extract_video_id(job.source)
+    if transcript is None and video_id is not None:
+        transcript = storage.load_ref_transcript(video_id)
 
-    # Also check ref_assets for cached transcript (progressive pipeline stores
-    # transcripts there rather than in the job directory).
+    chunks = job.highres_chunks or {}
+    chunks_missing = set(range(chunks.get("total", 0))) - set(chunks.get("ready") or [])
+
+    phase1, phase2 = _run_progressive_phase1, _run_progressive_phase2
     if transcript is None:
-        video_id = extract_video_id(job.source)
-        if video_id is not None:
-            transcript = storage.load_ref_transcript(video_id)
-
-    resumed_from = "unknown"
-
-    if transcript is None:
-        # Need to redo transcription (and everything after)
-        resumed_from = "transcription"
-        job.update_status(JobStatus.TRANSCRIBING)
-        job.error = None
-        storage.save_job(job)
-        # Re-run the full progressive pipeline from scratch
-        set_current_job(job_id)
-        try:
-            _run_progressive_phase1(job_id, storage)
-            _run_progressive_phase2(job_id, storage)
-        except Exception as e:
-            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
-            job = storage.load_job(job_id)
-            job.update_status(JobStatus.ERROR)
-            job.error = str(e)
-            storage.save_job(job)
-
-    elif manifest is None:
-        # Have transcript, need segmentation + everything after
-        resumed_from = "segmentation"
-        job.update_status(JobStatus.SEGMENTING)
-        job.error = None
-        storage.save_job(job)
-        # Phase 1 handles segmentation and spawning text tasks;
-        # since transcript is cached it will skip download+transcribe.
-        set_current_job(job_id)
-        try:
-            _run_progressive_phase1(job_id, storage)
-            _run_progressive_phase2(job_id, storage)
-        except Exception as e:
-            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
-            job = storage.load_job(job_id)
-            job.update_status(JobStatus.ERROR)
-            job.error = str(e)
-            storage.save_job(job)
-
-    elif job.highres_chunks and not all(
-        idx in (job.highres_chunks.get("ready") or [])
-        for idx in range(job.highres_chunks.get("total", 0))
-    ):
-        # Progressive pipeline Phase 2 incomplete — resume chunk downloads
-        resumed_from = "chunk_downloads"
-        job.update_status(JobStatus.DOWNLOADING_CHUNKS)
-        job.error = None
-        storage.save_job(job)
-        set_current_job(job_id)
-        try:
-            _run_progressive_phase2(job_id, storage)
-        except Exception as e:
-            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
-            job = storage.load_job(job_id)
-            job.update_status(JobStatus.ERROR)
-            job.error = str(e)
-            storage.save_job(job)
-
+        resumed_from, status, phases = "transcription", JobStatus.TRANSCRIBING, (phase1, phase2)
+    elif storage.load_manifest(job_id) is None:
+        # Phase 1 reuses the cached transcript and only segments and spawns text tasks.
+        resumed_from, status, phases = "segmentation", JobStatus.SEGMENTING, (phase1, phase2)
+    elif chunks_missing:
+        resumed_from, status, phases = "chunk_downloads", JobStatus.DOWNLOADING_CHUNKS, (phase2,)
     else:
-        # All pipeline stages complete, just need to clear error state
-        resumed_from = "task_processing"
-        job.update_status(
-            JobStatus.READY if manifest else JobStatus.PARTIAL_READY,
-        )
+        resumed_from, status, phases = "task_processing", JobStatus.READY, ()
+
+    with pipeline_claim(storage.get_job_dir(job_id)) as claimed:
+        if not claimed:
+            raise ValueError(f"Job {job_id} already has a running pipeline")
+        job.update_status(status)
         job.error = None
         storage.save_job(job)
+        if on_started is not None:
+            on_started()
+        set_current_job(job_id)
+        try:
+            for phase in phases:
+                phase(job_id, storage)
+        except Exception as e:
+            logger.exception("[%s] Resume failed at %s: %s", job_id, resumed_from, e)
+            job = storage.load_job(job_id)
+            job.update_status(JobStatus.ERROR)
+            job.error = str(e)
+            storage.save_job(job)
 
     job = storage.load_job(job_id)
     return {"resumed_from": resumed_from, "job_id": job_id, "new_status": str(job.status)}
@@ -593,16 +556,20 @@ def run_progressive_pipeline(job_id: str, storage: Storage) -> None:
         logger.error("Job %s not found", job_id)
         return
 
-    try:
-        _run_progressive_phase1(job_id, storage)
-        _run_progressive_phase2(job_id, storage)
-    except Exception as e:
-        logger.exception("[%s] Progressive pipeline failed: %s", job_id, e)
-        job = storage.load_job(job_id)
-        job.update_status(JobStatus.ERROR)
-        job.error = str(e)
-        storage.save_job(job)
-        raise
+    with pipeline_claim(storage.get_job_dir(job_id)) as claimed:
+        if not claimed:
+            logger.error("[%s] Another process is already running this pipeline", job_id)
+            return
+        try:
+            _run_progressive_phase1(job_id, storage)
+            _run_progressive_phase2(job_id, storage)
+        except Exception as e:
+            logger.exception("[%s] Progressive pipeline failed: %s", job_id, e)
+            job = storage.load_job(job_id)
+            job.update_status(JobStatus.ERROR)
+            job.error = str(e)
+            storage.save_job(job)
+            raise
 
 
 def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
@@ -697,6 +664,10 @@ def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
         },
     )
 
+    # Announce the frames to come before any task exists: annotation waits for them.
+    job.highres_chunks = {"ready": [], "total": len(time_chunks), "method": None}
+    storage.save_job(job)
+
     # Spawn text-only tasks (SUMMARIZE_TRANSCRIPT but not ANALYZE_FRAMES)
     queue = WorkQueue(storage)
     scheduler = Scheduler(queue, storage)
@@ -716,7 +687,6 @@ def _run_progressive_phase1(job_id: str, storage: Storage) -> None:
     # Mark partial ready
     job = storage.load_job(job_id)
     job.update_status(JobStatus.PARTIAL_READY, progress=0.3)
-    job.highres_chunks = {"ready": [], "total": len(time_chunks), "method": None}
     storage.save_job(job)
     logger.info(
         "[%s] Phase 1 complete: PARTIAL_READY, %d text tasks spawned",
@@ -753,6 +723,9 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
         end = sec.get("end", sec.get("timestamp_range", [0, 0])[1] if sec.get("timestamp_range") else 0)
         idx = sec.get("index", sec.get("section_index", len(chunk_boundaries)))
         chunk_boundaries.append((idx, start, end))
+    all_indices = [ci for ci, _, _ in chunk_boundaries]
+    already_ready = set(chunks_info.get("ready") or [])  # done before an interruption
+    chunk_boundaries = [b for b in chunk_boundaries if b[0] not in already_ready]
 
     queue = WorkQueue(storage)
     scheduler = Scheduler(queue, storage)
@@ -775,10 +748,10 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
             queue, scheduler, max_frames,
         )
         job = storage.load_job(job_id)
-        all_indices = [ci for ci, _, _ in chunk_boundaries]
         job.highres_chunks = {"ready": all_indices, "total": total_chunks, "method": "ref_assets_cache"}
         job.update_status(JobStatus.READY, progress=1.0)
         storage.save_job(job)
+        scheduler.release_sections(job_id, all_indices)
         logger.info("[%s] Phase 2 complete (cached ref_assets)", job_id)
         return
 
@@ -808,7 +781,6 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
             )
             # Update progress for full-download fallback
             job = storage.load_job(job_id)
-            all_indices = [ci for ci, _, _ in chunk_boundaries]
             job.highres_chunks = {
                 "ready": all_indices,
                 "total": total_chunks,
@@ -816,6 +788,7 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
             }
             job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=0.95)
             storage.save_job(job)
+            scheduler.release_sections(job_id, all_indices)
             break
 
         if method_used is None:
@@ -857,6 +830,7 @@ def _run_progressive_phase2(job_id: str, storage: Storage) -> None:
         progress = 0.3 + 0.7 * (len(ready_chunks) / total_chunks)
         job.update_status(JobStatus.DOWNLOADING_CHUNKS, progress=progress)
         storage.save_job(job)
+        scheduler.release_sections(job_id, [chunk_idx])
         logger.info(
             "[%s] Phase 2: chunk %d done (%d/%d)",
             job_id, chunk_idx, len(ready_chunks), total_chunks,

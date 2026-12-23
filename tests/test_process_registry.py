@@ -137,6 +137,22 @@ class TestRecoverStaleJobs:
         assert reloaded.status == JobStatus.ERROR
         assert "Server restarted" in reloaded.error
 
+    @pytest.mark.parametrize("status", ["transcribing", "partial_ready", "downloading_chunks"])
+    def test_every_unfinished_status_is_recovered_unless_its_pipeline_is_alive(self, tmp_path, status):
+        from visulize.process_registry import pipeline_claim
+        from visulize.storage import Storage
+        from visulize.work.models import Job, JobStatus
+
+        storage = Storage(data_dir=tmp_path)
+        job = Job.create(source="https://example.com/video")
+        job.update_status(JobStatus(status))
+        storage.save_job(job)
+
+        with pipeline_claim(storage.get_job_dir(job.id)):  # another server is running it
+            assert ProcessRegistry.recover_stale_jobs(storage) == []
+        assert ProcessRegistry.recover_stale_jobs(storage) == [job.id]
+        assert storage.load_job(job.id).status == JobStatus.ERROR
+
     def test_no_stale_jobs(self, tmp_path):
         from visulize.storage import Storage
 

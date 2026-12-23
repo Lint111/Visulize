@@ -10,6 +10,7 @@ Prevents orphaned processes by:
 from __future__ import annotations
 
 import atexit
+import contextlib
 import logging
 import os
 import signal
@@ -20,7 +21,35 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # not on Windows: pipelines are then never seen as claimed
+    fcntl = None
+
 logger = logging.getLogger("visulize.registry")
+
+
+_PIPELINE_LOCK_NAME = ".pipeline.lock"
+
+
+@contextlib.contextmanager
+def pipeline_claim(job_dir: Path):
+    """Hold a job's pipeline for as long as it runs; yields False when another run holds it.
+
+    A file lock, because every client session starts its own server process on the
+    same data directory. The system drops it when the process dies, so a job whose
+    lock is free has no live pipeline.
+    """
+    if fcntl is None:
+        yield True
+        return
+    with open(job_dir / _PIPELINE_LOCK_NAME, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
 
 
 class ProcessRegistry:
@@ -39,7 +68,8 @@ class ProcessRegistry:
     def register_pipeline(self, job_id: str, future: Future) -> None:
         with self._lock:
             self._futures[job_id] = future
-            future.add_done_callback(lambda f: self._on_pipeline_done(job_id))
+        # Outside the lock: on a future that is already done the callback runs right here.
+        future.add_done_callback(lambda f: self._on_pipeline_done(job_id))
 
     def is_pipeline_active(self, job_id: str) -> bool:
         """True while the job's background pipeline future is still registered."""
@@ -162,24 +192,31 @@ class ProcessRegistry:
 
     @staticmethod
     def recover_stale_jobs(storage: Any) -> list[str]:
-        """Mark jobs stuck in transient states as errored.
+        """Mark jobs stuck in transient states as errored, so they can be resumed.
 
-        Called on server startup. Any job in downloading/segmenting/extracting
-        cannot have a live pipeline thread (the server just started), so they
-        must be leftovers from a previous crash.
+        Called on server startup. A job between submission and ready whose
+        pipeline no process holds is a leftover from a server that stopped.
         """
         from visulize.work.models import JobStatus
 
-        transient = {JobStatus.DOWNLOADING, JobStatus.SEGMENTING, JobStatus.EXTRACTING}
+        settled = {JobStatus.READY, JobStatus.ERROR}
         recovered: list[str] = []
 
         for job in storage.list_jobs():
-            if job.status in transient:
+            if job.status in settled:
+                continue
+            with pipeline_claim(storage.get_job_dir(job.id)) as claimed:
+                if not claimed:
+                    continue  # another server process is working on it
+                job = storage.load_job(job.id)  # it may have finished since the listing
+                if job is None or job.status in settled:
+                    continue
+                interrupted = job.status
                 job.update_status(JobStatus.ERROR)
                 job.error = "Server restarted — pipeline was interrupted"
                 storage.save_job(job)
                 recovered.append(job.id)
-                logger.warning("Recovered stale job %s (was %s)", job.id, job.status)
+                logger.warning("Recovered stale job %s (was %s)", job.id, interrupted)
 
         if recovered:
             logger.info("Recovered %d stale jobs on startup", len(recovered))

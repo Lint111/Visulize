@@ -7,6 +7,8 @@ divergence between MCP tool calls and direct Python API usage.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 from datetime import datetime, timezone
 
@@ -26,6 +28,19 @@ def _hand_out(task: Task, agent_model: str | None) -> None:
     if schema is not None:
         task.context = {**task.context, "result_schema": schema}
     task.claim(agent_model=agent_model)
+
+
+def _exclusive(method):
+    """Run a WorkQueue method under the job's lock: each one loads, changes and saves the work log."""
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        job_id = signature.bind(self, *args, **kwargs).arguments["job_id"]
+        with self._storage.job_lock(job_id):
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 class WorkQueue:
@@ -57,6 +72,7 @@ class WorkQueue:
             )
         return self._scheduler.evaluate(job_id, task)
 
+    @_exclusive
     def create_task(
         self,
         job_id: str,
@@ -91,6 +107,7 @@ class WorkQueue:
         self._storage.save_tasks(job_id, tasks)
         return task
 
+    @_exclusive
     def poll(self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0) -> list[Task]:
         tasks = self._storage.load_tasks(job_id)
 
@@ -124,6 +141,7 @@ class WorkQueue:
                 break
         return ready
 
+    @_exclusive
     def poll_and_claim(
         self, job_id: str, limit: int = 5, claim_timeout_minutes: float = 0,
         agent_model: str | None = None,
@@ -168,6 +186,7 @@ class WorkQueue:
             self._storage.save_tasks(job_id, tasks)
         return ready
 
+    @_exclusive
     def claim(self, task_id: str, job_id: str, agent_model: str | None = None) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
@@ -177,6 +196,7 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    @_exclusive
     def batch_claim(self, task_ids: list[str], job_id: str, agent_model: str | None = None) -> list[Task]:
         """Claim multiple tasks atomically. Skips tasks that don't exist."""
         if not task_ids:
@@ -191,6 +211,7 @@ class WorkQueue:
         self._storage.save_tasks(job_id, tasks)
         return claimed
 
+    @_exclusive
     def unclaim(self, task_id: str, job_id: str) -> Task:
         """Revert a claimed task back to pending."""
         tasks = self._storage.load_tasks(job_id)
@@ -204,6 +225,7 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    @_exclusive
     def batch_unclaim(self, task_ids: list[str], job_id: str) -> list[Task]:
         """Revert multiple claimed tasks to pending in one load/save cycle.
 
@@ -224,6 +246,7 @@ class WorkQueue:
             self._storage.save_tasks(job_id, tasks)
         return unclaimed
 
+    @_exclusive
     def submit_result(self, task_id: str, job_id: str, result: dict) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
@@ -234,6 +257,7 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    @_exclusive
     def batch_submit_result(self, submissions: list[dict], job_id: str) -> list[Task]:
         """Submit results for multiple tasks in one load/save cycle.
 
@@ -260,6 +284,7 @@ class WorkQueue:
             self._ensure_cascade(job_id, task)
         return completed
 
+    @_exclusive
     def fail(self, task_id: str, job_id: str, reason: str, *, permanent: bool = False) -> Task:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
@@ -277,6 +302,7 @@ class WorkQueue:
                 return t
         raise ValueError(f"Task {task_id} not found")
 
+    @_exclusive
     def revert_task(self, task_id: str, job_id: str) -> Task:
         """Revert a completed/failed task to pending, clearing its result."""
         tasks = self._storage.load_tasks(job_id)
