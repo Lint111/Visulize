@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import logging
 from pathlib import Path
@@ -18,12 +19,35 @@ logger = logging.getLogger("visulize.acquire")
 _COOKIES_PATH = os.environ.get("YTDLP_COOKIES", "")
 
 
+# YouTube needs a JS runtime for its signature/n challenges (yt-dlp EJS); yt-dlp only
+# enables deno by default.  VISULIZE_YTDLP_JS_RUNTIMES overrides (e.g. "node" or "deno,node").
+_JS_RUNTIME_CANDIDATES = ("deno", "node", "bun")
+
+
+def _ytdlp_js_runtimes() -> str | None:
+    configured = os.environ.get("VISULIZE_YTDLP_JS_RUNTIMES", "").strip()
+    if configured:
+        return configured
+    return next((name for name in _JS_RUNTIME_CANDIDATES if shutil.which(name)), None)
+
+
 def _ytdlp_auth_args() -> list[str]:
-    """Return yt-dlp flags for YouTube authentication (cookies)."""
+    """Return yt-dlp flags shared by every call: cookies and the JS runtime."""
     args: list[str] = []
     if _COOKIES_PATH and Path(_COOKIES_PATH).is_file():
         args += ["--cookies", _COOKIES_PATH]
+    runtimes = _ytdlp_js_runtimes()
+    if runtimes:
+        args += ["--js-runtimes", runtimes]
     return args
+
+
+def _ytdlp_failure(exc: subprocess.CalledProcessError, what: str, source: str) -> RuntimeError:
+    """Turn a yt-dlp failure into an error that carries yt-dlp's own last error line."""
+    lines = [ln for ln in (exc.stderr or "").splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ln.startswith("ERROR")]
+    detail = (errors or lines or [f"exit status {exc.returncode}"])[-1]
+    return RuntimeError(f"{what} failed for {source}: {detail}")
 
 
 def extract_video_id(source: str) -> str | None:
@@ -64,6 +88,8 @@ def download_video(source: str, output_dir: Path) -> dict:
         logger.info("Downloading: %s", source)
         try:
             tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=7200)
+        except subprocess.CalledProcessError as exc:
+            raise _ytdlp_failure(exc, "Download", source) from exc
         except subprocess.TimeoutExpired:
             logger.error("yt-dlp download timed out after 7200s for %s", source)
             raise RuntimeError(f"Download timed out after 7200s: {source}")
@@ -86,25 +112,75 @@ def download_lowres(source: str, output_dir: Path) -> dict:
         local_path = Path(source)
         return {"id": local_path.stem, "title": local_path.stem, "local_path": str(local_path)}
 
-    cmd = [
-        "yt-dlp",
-        *_ytdlp_auth_args(),
-        "--format", "worst[ext=mp4]/worst",
-        "--write-info-json",
-        "--merge-output-format", "mp4",
-        "-o", str(output_dir / "%(id)s_lowres.%(ext)s"),
-        source,
-    ]
-    logger.info("Downloading low-res for pre-scan: %s", source)
-    try:
-        tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=3600)
-    except subprocess.TimeoutExpired:
-        logger.error("yt-dlp low-res download timed out after 3600s for %s", source)
-        raise RuntimeError(f"Low-res download timed out after 3600s: {source}")
-    info_files = list(output_dir.glob("*.info.json"))
-    if info_files:
-        return json.loads(info_files[0].read_text())
-    return {"id": "unknown", "title": "Unknown"}
+    for attempt, fmt in enumerate(LOWRES_FORMATS, start=1):
+        cmd = [
+            "yt-dlp",
+            *_ytdlp_auth_args(),
+            "--format", fmt,
+            "--write-info-json",
+            "--merge-output-format", "mp4",
+            "-o", str(output_dir / "%(id)s_lowres.%(ext)s"),
+            source,
+        ]
+        logger.info("Downloading low-res for pre-scan (attempt %d, format %s): %s", attempt, fmt, source)
+        try:
+            tracked_subprocess(cmd, check=True, capture_output=True, text=True, timeout=3600)
+        except subprocess.CalledProcessError as exc:
+            raise _ytdlp_failure(exc, "Low-res download", source) from exc
+        except subprocess.TimeoutExpired:
+            logger.error("yt-dlp low-res download timed out after 3600s for %s", source)
+            raise RuntimeError(f"Low-res download timed out after 3600s: {source}")
+        info_files = list(output_dir.glob("*.info.json"))
+        info = json.loads(info_files[0].read_text()) if info_files else {"id": "unknown", "title": "Unknown"}
+        problem = _truncation_problem(output_dir, info)
+        if problem is None:
+            return info
+        logger.warning("Low-res download looks truncated (%s): %s", problem, source)
+        for stale in output_dir.iterdir():  # start the retry from an empty directory
+            stale.unlink()
+    raise RuntimeError(
+        f"Low-res download truncated after {LOWRES_DOWNLOAD_ATTEMPTS} attempts for {source}: {problem}")
+
+
+# One attempt per selector. YouTube's progressive format 18 (the only file with both picture and
+# sound, so what "worst" picks) can stop at the same byte on every fetch (seen: 840171 of ~120 MB
+# on a video with dubbed audio tracks), so the retry asks for separate DASH streams instead.
+# "bv" (video-only), not "bv*": "bv*" admits format 18 again. "ba" ranks the original-language
+# track first on videos with dubbed audio.
+LOWRES_FORMATS = (
+    "worst[ext=mp4]/worst",
+    "bv[height<=360][vcodec^=avc1]+ba[ext=m4a]/bv[height<=360]+ba/b",
+)
+LOWRES_DOWNLOAD_ATTEMPTS = len(LOWRES_FORMATS)
+# A file below this fraction of the size its format implies is treated as truncated.
+MIN_EXPECTED_SIZE_RATIO = 0.25
+
+
+def _expected_bytes(info: dict) -> float | None:
+    """Size the chosen format should have, from yt-dlp's info (exact, approximate, or bitrate x duration)."""
+    for key in ("filesize", "filesize_approx"):
+        if info.get(key):
+            return float(info[key])
+    tbr, duration = info.get("tbr"), info.get("duration")
+    if tbr and duration:
+        return float(tbr) * 1000 / 8 * float(duration)
+    return None
+
+
+def _truncation_problem(output_dir: Path, info: dict) -> str | None:
+    """Describe why the downloaded video looks truncated, or None if it looks complete.
+
+    yt-dlp can exit 0 with a fraction of the stream (seen: 840 KB of a 33-minute
+    360p video), which later yields an empty transcript instead of an error.
+    """
+    videos = [p for p in output_dir.iterdir() if p.suffix in (".mp4", ".webm", ".mkv")]
+    if not videos:
+        return "no video file"
+    size = max(p.stat().st_size for p in videos)
+    expected = _expected_bytes(info)
+    if expected and size < MIN_EXPECTED_SIZE_RATIO * expected:
+        return f"{size} bytes, expected about {int(expected)}"
+    return None
 
 
 def download_chunk(
