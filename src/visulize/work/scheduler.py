@@ -10,6 +10,7 @@ from visulize.topic_index import TopicIndex
 from visulize.operation_index import OperationIndex
 from visulize.work.queue import WorkQueue
 from visulize.work.models import Task, TaskType, TaskStatus
+from visulize.work.schemas import is_shader_graph
 
 logger = logging.getLogger("visulize.scheduler")
 
@@ -108,10 +109,237 @@ def _trim_section(section: dict, task_type: str) -> dict:
     return result
 
 
+# Stages that can be regenerated after a job finished (e.g. after a prompt change).
+RERUNNABLE_STAGES: tuple[TaskType, ...] = (
+    TaskType.EXTRACT_EQUATIONS,
+    TaskType.EXTRACT_KNOWLEDGE,
+    TaskType.EXTRACT_OPERATIONS,
+    TaskType.CONSOLIDATE_OPERATIONS,
+    TaskType.COMPILE_DOCUMENTS,
+)
+
+# Stages whose task context is built from another stage's result. Not every such
+# link is recorded in depends_on (consolidate_operations depends on the section
+# tasks but embeds extract_knowledge's skill tree), so reruns follow this map too.
+_STAGE_CONSUMERS: dict[TaskType, tuple[TaskType, ...]] = {
+    TaskType.EXTRACT_KNOWLEDGE: (
+        TaskType.EXTRACT_OPERATIONS,
+        TaskType.CONSOLIDATE_OPERATIONS,
+        TaskType.COMPILE_DOCUMENTS,
+    ),
+    TaskType.EXTRACT_OPERATIONS: (TaskType.COMPILE_DOCUMENTS,),
+    TaskType.CONSOLIDATE_OPERATIONS: (TaskType.COMPILE_DOCUMENTS,),
+}
+
+
+def _with_dependents(tasks: list[Task], ids: set[str]) -> set[str]:
+    """*ids* plus every task whose depends_on reaches one of them."""
+    ids = set(ids)
+    grew = True
+    while grew:
+        grew = False
+        for t in tasks:
+            if t.id not in ids and ids.intersection(t.depends_on or []):
+                ids.add(t.id)
+                grew = True
+    return ids
+
+
+def rerun_task_ids(tasks: list[Task], stage: TaskType) -> set[str]:
+    """IDs of the tasks a rerun of *stage* replaces: the stage and everything built on it."""
+    stages = {stage}
+    pending = [stage]
+    while pending:
+        for consumer in _STAGE_CONSUMERS.get(pending.pop(), ()):
+            if consumer not in stages:
+                stages.add(consumer)
+                pending.append(consumer)
+    return _with_dependents(tasks, {t.id for t in tasks if t.type in stages})
+
+
+# Per-section stages built on a section's frames. annotate_section and
+# extract_equations record only the task that triggered them in depends_on
+# (usually summarize_transcript), so a frame rerun selects them by section.
+_SECTION_FRAME_STAGES = frozenset({
+    TaskType.ANALYZE_FRAMES,
+    TaskType.ANNOTATE_SECTION,
+    TaskType.ANALYZE_NODE_GRAPH,
+    TaskType.EXTRACT_CODE_BLOCKS,
+    TaskType.EXTRACT_EQUATIONS,
+    TaskType.DERIVE_SHADER_MATH,
+    TaskType.GENERATE_VARIANTS,
+    TaskType.ANALYZE_VARIANT,
+    TaskType.EXTRACT_SECTION_OPERATIONS,
+})
+
+# Job-wide stages that read every section's results.
+_JOB_WIDE_STAGES = frozenset({
+    TaskType.CONSOLIDATE_TOPICS,
+    TaskType.DISTILL_CHUNK,
+    TaskType.COMPILE_SUMMARY,
+    TaskType.EXTRACT_KNOWLEDGE,
+    TaskType.EXTRACT_OPERATIONS,
+    TaskType.CONSOLIDATE_OPERATIONS,
+    TaskType.COMPILE_DOCUMENTS,
+    TaskType.EXTRACT_SKILL,
+    TaskType.ABSTRACT_KNOWLEDGE,
+})
+
+# Every job-wide stage reads the equations through the enriched sections.
+_STAGE_CONSUMERS[TaskType.EXTRACT_EQUATIONS] = tuple(sorted(_JOB_WIDE_STAGES))
+
+# Per-section tasks that run beside annotate_section and feed the job-wide
+# stages. Those stages wait for them, or they would compile without them.
+_SECTION_SIDE_STAGES = frozenset({
+    TaskType.ANALYZE_NODE_GRAPH,
+    TaskType.EXTRACT_CODE_BLOCKS,
+    TaskType.EXTRACT_EQUATIONS,
+    TaskType.DERIVE_SHADER_MATH,
+})
+
+
+def _is_text_equation_task(task: Task) -> bool:
+    """True for extract_equations spawned from the transcript, False for on-screen ones."""
+    return (task.context or {}).get("source") == "text"
+
+
+def merge_equation_results(results: list) -> dict:
+    """Merge one section's extract_equations results into one.
+
+    A section can have both an on-screen and a transcript extraction. Pass the
+    on-screen result first: an equation both found is kept once, in that form.
+    """
+    equations: list = []
+    seen: set[str] = set()
+    summaries: list[str] = []
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        items = result.get("equations", result.get("formulas", []))
+        for eq in items if isinstance(items, list) else []:
+            key = "".join(str(eq.get("latex", "")).split()) if isinstance(eq, dict) else ""
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            equations.append(eq)
+        summary = result.get("summary")
+        if isinstance(summary, str) and summary.strip() and summary not in summaries:
+            summaries.append(summary)
+    return {"equations": equations, "summary": " ".join(summaries)}
+
+
+def equations_by_section(tasks: list[Task]) -> dict[int, dict]:
+    """Completed extract_equations results by section, on-screen and transcript merged."""
+    grouped: dict[int, list[Task]] = {}
+    for t in tasks:
+        if (t.type == TaskType.EXTRACT_EQUATIONS and t.status == TaskStatus.COMPLETED
+                and t.result and t.section_index is not None):
+            grouped.setdefault(t.section_index, []).append(t)
+    return {
+        si: merge_equation_results([t.result for t in sorted(group, key=_is_text_equation_task)])
+        for si, group in grouped.items()
+    }
+
+
+def frame_rerun_task_ids(tasks: list[Task], section_indices) -> set[str]:
+    """IDs of the tasks replaced when *section_indices* get new keyframes.
+
+    That is each section's frame-built tasks, every job-wide stage, and
+    whatever depends on those. summarize_transcript and the other sections'
+    tasks are kept.
+    """
+    sections = set(section_indices)
+    ids = {
+        t.id for t in tasks
+        if t.type in _JOB_WIDE_STAGES
+        or (t.type in _SECTION_FRAME_STAGES and t.section_index in sections)
+    }
+    return _with_dependents(tasks, ids)
+
+
 class Scheduler:
     def __init__(self, queue: WorkQueue, storage: Storage):
         self._queue = queue
         self._storage = storage
+
+    def respawn_stage(self, job_id: str, stage: TaskType) -> list[Task]:
+        """Create *stage*'s task again from its completed inputs.
+
+        The caller removes the previous tasks first (see rerun_task_ids); the
+        spawners refuse to duplicate a stage that still exists. Downstream stages
+        then cascade as usual when the new task completes.
+        """
+        tasks = self._storage.load_tasks(job_id)
+        if stage == TaskType.EXTRACT_EQUATIONS:
+            # On-screen extraction from each analyzed section, transcript extraction
+            # from each summary; the job-wide stages cascade once they complete.
+            spawned: list[Task] = []
+            for t in sorted(tasks, key=lambda t: t.section_index or 0):
+                if t.status != TaskStatus.COMPLETED:
+                    continue
+                if t.type == TaskType.ANALYZE_FRAMES:
+                    new = self._try_spawn_equation_extraction(job_id, tasks, t)
+                elif t.type == TaskType.SUMMARIZE_TRANSCRIPT:
+                    new = self._try_spawn_text_equation_extraction(job_id, tasks, t)
+                else:
+                    continue
+                spawned.extend(new)
+                tasks.extend(new)
+            return spawned
+        if stage == TaskType.EXTRACT_KNOWLEDGE:
+            return self._try_spawn_extract_knowledge(job_id, tasks)
+        if stage == TaskType.EXTRACT_OPERATIONS:
+            return self._try_spawn_extract_operations(job_id, tasks)
+        if stage == TaskType.CONSOLIDATE_OPERATIONS:
+            return self._try_spawn_consolidate_operations(job_id, tasks)
+        if stage == TaskType.COMPILE_DOCUMENTS:
+            return (
+                self._try_spawn_compile_documents_from_consolidated_ops(job_id, tasks)
+                or self._try_spawn_compile_documents_from_operations(job_id, tasks)
+            )
+        raise ValueError(f"Stage {stage.value} cannot be rerun")
+
+    def respawn_visual_sections(
+        self, job_id: str, frames_by_section: dict[int, list[str]],
+    ) -> list[Task]:
+        """Spawn analyze_frames again for sections that have new keyframes.
+
+        The caller removes the replaced tasks first (see frame_rerun_task_ids).
+        Each section reuses its completed summarize_transcript; annotate,
+        equations and the job-wide stages cascade from the new analyses.
+        """
+        tasks = self._storage.load_tasks(job_id)
+        summaries = {
+            t.section_index: t for t in tasks
+            if t.type == TaskType.SUMMARIZE_TRANSCRIPT and t.status == TaskStatus.COMPLETED
+        }
+        sections = []
+        for idx in sorted(frames_by_section):
+            summary = summaries.get(idx)
+            if summary is None or not frames_by_section[idx]:
+                continue
+            sections.append({
+                "index": idx,
+                "keyframe_paths": frames_by_section[idx],
+                "transcript": summary.context.get("transcript", ""),
+                "timestamp_range": summary.context.get("timestamp_range", []),
+            })
+        self._rebuild_topic_index(job_id, tasks)
+        return self.spawn_visual_tasks(job_id, sections)
+
+    def _rebuild_topic_index(self, job_id: str, tasks: list[Task]) -> None:
+        """Rebuild the topic index from the tasks still in the work log."""
+        idx = TopicIndex()
+        for t in tasks:
+            if t.status == TaskStatus.COMPLETED and t.result and t.type in (
+                TaskType.ANALYZE_FRAMES,
+                TaskType.SUMMARIZE_TRANSCRIPT,
+                TaskType.ANNOTATE_SECTION,
+                TaskType.ANALYZE_VARIANT,
+            ):
+                idx.extract_and_add(t.result, task_id=t.id, section_index=t.section_index or 0)
+        self._storage.save_topic_index(job_id, idx)
 
     def _build_sections_data(
         self,
@@ -162,7 +390,7 @@ class Scheduler:
         variants_by_section: dict[int, list[dict]] = {}
         section_ops: dict[int, dict] = {}
         code_blocks: dict[int, dict] = {}
-        equations: dict[int, dict] = {}
+        equations = equations_by_section(tasks)
 
         for t in tasks:
             if t.status != TaskStatus.COMPLETED or not t.result:
@@ -193,8 +421,6 @@ class Scheduler:
                 }
             elif t.type == TaskType.EXTRACT_CODE_BLOCKS:
                 code_blocks[si] = t.result
-            elif t.type == TaskType.EXTRACT_EQUATIONS:
-                equations[si] = t.result
 
         enriched = []
         for s in sections_data:
@@ -420,6 +646,12 @@ class Scheduler:
         tasks = self._storage.load_tasks(job_id)
         # Reload completed_task from storage so we have the latest result/status
         fresh = next((t for t in tasks if t.id == completed_task.id), completed_task)
+        if fresh.status == TaskStatus.FAILED:
+            # Nothing is built on a failed task, but the job-wide stages wait
+            # for every side task to finish one way or the other.
+            if fresh.type in _SECTION_SIDE_STAGES:
+                return self._try_spawn_compile(job_id, tasks)
+            return []
         self._update_topic_index(job_id, fresh)
         spawned = []
 
@@ -431,6 +663,18 @@ class Scheduler:
                 spawned.extend(self._try_spawn_node_graph_analysis(job_id, tasks, fresh))
                 spawned.extend(self._try_spawn_code_block_analysis(job_id, tasks, fresh))
                 spawned.extend(self._try_spawn_equation_extraction(job_id, tasks, fresh))
+                # The transcript extraction runs beside the on-screen one. It is
+                # normally spawned when the summary completes; this covers a
+                # summary that completed before a frame rerun removed it.
+                summary = next(
+                    (t for t in tasks
+                     if t.type == TaskType.SUMMARIZE_TRANSCRIPT
+                     and t.section_index == fresh.section_index
+                     and t.status == TaskStatus.COMPLETED),
+                    None,
+                )
+                if summary is not None:
+                    spawned.extend(self._try_spawn_text_equation_extraction(job_id, tasks, summary))
             elif fresh.type == TaskType.SUMMARIZE_TRANSCRIPT:
                 spawned.extend(self._try_spawn_text_equation_extraction(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANNOTATE_SECTION:
@@ -438,7 +682,14 @@ class Scheduler:
             spawned.extend(self._try_spawn_extract_section_operations(job_id, tasks, fresh))
             spawned.extend(self._try_spawn_compile(job_id, tasks))
         elif fresh.type == TaskType.ANALYZE_NODE_GRAPH:
-            spawned.extend(self._try_spawn_derive_shader_math(job_id, tasks, fresh))
+            derived = self._try_spawn_derive_shader_math(job_id, tasks, fresh)
+            spawned.extend(derived)
+            if not derived:  # last side task done: the job-wide stages may start
+                spawned.extend(self._try_spawn_compile(job_id, tasks))
+        elif fresh.type in (
+            TaskType.EXTRACT_EQUATIONS, TaskType.EXTRACT_CODE_BLOCKS, TaskType.DERIVE_SHADER_MATH,
+        ):
+            spawned.extend(self._try_spawn_compile(job_id, tasks))
         elif fresh.type == TaskType.GENERATE_VARIANTS:
             spawned.extend(self._try_spawn_analyze_variants(job_id, tasks, fresh))
         elif fresh.type == TaskType.ANALYZE_VARIANT:
@@ -457,6 +708,7 @@ class Scheduler:
             spawned.extend(self._try_spawn_extract_operations(job_id, tasks))
             spawned.extend(self._try_spawn_consolidate_operations(job_id, tasks))
         elif fresh.type == TaskType.CONSOLIDATE_OPERATIONS:
+            self._fill_consolidated_steps(job_id, fresh, tasks)
             spawned.extend(self._try_spawn_compile_documents_from_consolidated_ops(job_id, tasks))
         elif fresh.type == TaskType.EXTRACT_OPERATIONS:
             spawned.extend(self._try_spawn_compile_documents_from_operations(job_id, tasks))
@@ -695,6 +947,7 @@ class Scheduler:
         already_exists = any(
             t.type == TaskType.EXTRACT_EQUATIONS
             and t.section_index == completed_task.section_index
+            and not _is_text_equation_task(t)
             for t in tasks
         )
         if already_exists:
@@ -727,6 +980,7 @@ class Scheduler:
         already_exists = any(
             t.type == TaskType.EXTRACT_EQUATIONS
             and t.section_index == completed_task.section_index
+            and _is_text_equation_task(t)
             for t in tasks
         )
         if already_exists:
@@ -863,6 +1117,8 @@ class Scheduler:
             return []
 
         result = completed_node_graph.result or {}
+        if not is_shader_graph(result):
+            return []
         task = self._queue.create_task(
             job_id, TaskType.DERIVE_SHADER_MATH,
             section_index=completed_node_graph.section_index,
@@ -889,6 +1145,12 @@ class Scheduler:
         annotate_tasks = [t for t in tasks if t.type == TaskType.ANNOTATE_SECTION]
         if not annotate_tasks:
             return []
+        side_running = any(
+            t.type in _SECTION_SIDE_STAGES and t.status in (TaskStatus.PENDING, TaskStatus.CLAIMED)
+            for t in tasks
+        )
+        if side_running:
+            return []  # spawned again when the last side task completes
         all_done = all(t.status == TaskStatus.COMPLETED for t in annotate_tasks)
         already_consolidating = any(t.type == TaskType.CONSOLIDATE_TOPICS for t in tasks)
         already_compiling = any(t.type == TaskType.COMPILE_SUMMARY for t in tasks)
@@ -1271,6 +1533,21 @@ class Scheduler:
         )
         self._storage.save_operation_index(job_id, idx)
 
+    def _rebuild_operation_index(self, job_id: str, section_op_tasks: list[Task]) -> OperationIndex:
+        """Rebuild the operation index from the section results now in the work log.
+
+        The incrementally kept index also holds the results of section tasks a rerun
+        has since replaced, and one written by older code lacks the section-local id
+        map that fill_sequence_steps needs. Completion order keeps the merged ids the
+        same as when the index was built incrementally.
+        """
+        idx = OperationIndex()
+        for t in sorted(section_op_tasks, key=lambda t: (t.completed_at or "", t.section_index or 0)):
+            if t.status == TaskStatus.COMPLETED and t.result:
+                idx.add_section_result(t.section_index or 0, t.result)
+        self._storage.save_operation_index(job_id, idx)
+        return idx
+
     def _try_spawn_consolidate_operations(self, job_id: str, tasks: list[Task]) -> list[Task]:
         """Spawn consolidate_operations when ALL section ops + extract_knowledge are done.
 
@@ -1294,7 +1571,7 @@ class Scheduler:
         if not ek_task:
             return []
 
-        op_idx = self._storage.load_operation_index(job_id) or OperationIndex()
+        op_idx = self._rebuild_operation_index(job_id, section_op_tasks)
 
         # If section ops produced nothing useful, let global fallback handle it
         if op_idx.to_consolidation_context()["stats"]["unique_ops"] == 0:
@@ -1315,6 +1592,22 @@ class Scheduler:
             agent_model=self._get_model_for_type(job_id, TaskType.CONSOLIDATE_OPERATIONS),
         )
         return [task]
+
+    def _fill_consolidated_steps(self, job_id: str, task: Task, tasks: list[Task]) -> None:
+        """Copy the section steps into the sequences the consolidation named, and save."""
+        op_idx = self._storage.load_operation_index(job_id)
+        if op_idx is None or not isinstance(task.result, dict):
+            return
+        stats = op_idx.fill_sequence_steps(task.result)
+        if stats["filled"]:
+            self._storage.save_tasks(job_id, tasks)
+        logger.info(
+            "[%s] consolidate_operations: filled %d sequences with %d steps "
+            "(%d steps of dropped operations left out, %d steps of other sequences' "
+            "operations left out, %d binding keys renamed, sections in no sequence: %s)",
+            job_id, stats["filled"], stats["steps"], stats["dropped"], stats["off_sequence"],
+            stats["renamed_bindings"], stats["uncovered_sections"],
+        )
 
     def _try_spawn_compile_documents_from_consolidated_ops(
         self, job_id: str, tasks: list[Task]
@@ -1340,10 +1633,18 @@ class Scheduler:
         )
         ek_result = ek_task.result or {} if ek_task else {}
 
+        # The documents read sequence names and flat bindings, never the steps;
+        # operations.json is written from the consolidation result itself.
+        ops_result = dict(co_task.result or {})
+        ops_result["sequences"] = [
+            {k: v for k, v in seq.items() if k != "steps"} | {"step_count": len(seq.get("steps") or [])}
+            if isinstance(seq, dict) else seq
+            for seq in ops_result.get("sequences") or []
+        ]
         context: dict = {
             "abstract": ek_result.get("abstract", {}),
             "skill": ek_result.get("skill", {}),
-            "operations": co_task.result or {},
+            "operations": ops_result,
             "summary": compile_task.result if compile_task else {},
             "video_meta": (self._storage.load_manifest(job_id) or {}).get("video_meta", {}),
         }

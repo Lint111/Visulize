@@ -66,3 +66,16 @@ class TestDeadOpsPruning:
         op_ids = [op["id"] for op in result["operations"]]
         assert "op_001" in op_ids
         assert "op_002" not in op_ids
+
+
+def test_missing_bindings_are_one_warning_per_sequence(tmp_path, caplog):
+    req = {"type": "number", "required": True}
+    context = {
+        "operations": [{"id": "op_001", "name": "sphere", "category": "sdf",
+                        "parameters": {"radius": req, "center": req}}],
+        "sequences": [{"name": "Blobs", "steps": [{"op": "op_001", "bindings": {}}] * 50}],
+    }
+    with caplog.at_level("WARNING", logger="visulize.export.operations"):
+        compile_operations(context, tmp_path)
+    lines = [r.getMessage() for r in caplog.records if "required parameters" in r.getMessage()]
+    assert lines == ["Sequence 'Blobs' has no binding for 2 required parameters: op_001.radius, op_001.center"]

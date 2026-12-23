@@ -18,6 +18,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -52,13 +53,32 @@ class ExecutorError(RuntimeError):
     """A backend could not produce a usable result for a task."""
 
 
+class ExecutorQuotaError(ExecutorError):
+    """The backend account is out of usage: every call fails the same way until it resets."""
+
+
+_QUOTA_RE = re.compile(r"usage limit|hit your limit|quota exceeded|credit balance is too low", re.IGNORECASE)
+
+
+def raise_if_quota(*outputs: str | None) -> None:
+    """Raise ExecutorQuotaError with the backend's own line when its output reports exhaustion."""
+    for text in outputs:
+        for line in (text or "").splitlines():
+            if _QUOTA_RE.search(line):
+                raise ExecutorQuotaError(line.strip()[:300])
+
+
 # ---------------------------------------------------------------------------
 # Prompt construction
 # ---------------------------------------------------------------------------
 
 
 def collect_image_paths(value: object) -> list[str]:
-    """Return existing image files referenced anywhere in *value*, in order, deduplicated."""
+    """Return existing image files referenced anywhere in *value*, in order, deduplicated.
+
+    Paths come back absolute: the CLIs run in the job directory, so a path relative
+    to the server's working directory (the default ``./data``) would not resolve there.
+    """
     found: list[str] = []
     seen: set[str] = set()
 
@@ -70,9 +90,12 @@ def collect_image_paths(value: object) -> list[str]:
             for child in node:
                 walk(child)
         elif isinstance(node, str) and Path(node).suffix.lower() in IMAGE_SUFFIXES:
-            if node not in seen and Path(node).is_file():
-                seen.add(node)
-                found.append(node)
+            path = Path(node)
+            if os.path.isfile(path):  # Path.is_file raises on text too long to be a path
+                resolved = str(path.resolve())
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(resolved)
 
     walk(value)
     return found
@@ -239,9 +262,11 @@ class ClaudeBackend:
         cmd = self.build_command(request)
         completed = self.runner(cmd, request.prompt, request)
         if completed.returncode != 0 and not completed.stdout.strip():
+            raise_if_quota(completed.stderr)
             raise ExecutorError(f"claude exited {completed.returncode}: {completed.stderr.strip()[:500]}")
         envelope = parse_json_output(completed.stdout)
         if envelope.get("is_error"):
+            raise_if_quota(str(envelope.get("result")))
             raise ExecutorError(f"claude reported an error: {str(envelope.get('result'))[:500]}")
         structured = envelope.get("structured_output")
         if isinstance(structured, dict):
@@ -284,6 +309,7 @@ class CodexBackend:
             completed = self.runner(cmd, request.prompt, request)
             text = output_file.read_text(encoding="utf-8") if output_file.is_file() else ""
             if not text.strip():
+                raise_if_quota(completed.stderr, completed.stdout)
                 raise ExecutorError(
                     f"codex exited {completed.returncode} with no final message: "
                     f"{completed.stderr.strip()[-500:]}"
@@ -401,7 +427,7 @@ class JobAutoRunner:
             prompt=build_prompt(task, image_paths),
             image_paths=image_paths,
             json_schema=result_json_schema(template),
-            workdir=self._storage.get_job_dir(self.job_id),
+            workdir=self._storage.get_job_dir(self.job_id).resolve(),
             timeout=self._timeout,
             model=self._model_for(task),
             allow_web=task.type in WEB_TASK_TYPES,
@@ -425,21 +451,49 @@ class JobAutoRunner:
     def _finish(self, task: Task, future: concurrent.futures.Future) -> None:
         try:
             result = future.result()
+        except ExecutorQuotaError as exc:
+            # Not the task's fault, and every other call will fail the same way: give the
+            # task back without spending an attempt and stop until the account resets.
+            logger.error("Auto-runner for job %s out of backend usage: %s", self.job_id, exc)
+            self.stats.last_error = f"quota: {exc}"
+            self.stats.state = "quota_exhausted"
+            with self._lock:
+                WorkQueue(self._storage).batch_unclaim([task.id], self.job_id)
+            self.stop()
+            return
         except Exception as exc:  # backend, parse or validation failure -> retry via queue
             reason = f"{type(exc).__name__}: {exc}"
             logger.warning("Auto-execute failed for task %s (%s): %s", task.id, task.type, reason)
             self.stats.failed_attempts += 1
             self.stats.last_error = reason
             with self._lock:
-                WorkQueue(self._storage).fail(task.id, self.job_id, reason=reason)
+                self._fail_task(task, reason)
             return
         with self._lock:
             current = WorkQueue(self._storage).get_task(task.id, self.job_id)
             if current is None or current.status != TaskStatus.CLAIMED:
                 logger.info("Task %s changed state while executing; dropping auto result", task.id)
                 return
-            TaskOrchestrator.from_storage(self._storage).submit_result(task.id, self.job_id, result)
+            try:
+                TaskOrchestrator.from_storage(self._storage).submit_result(task.id, self.job_id, result)
+            except Exception as exc:
+                # The backend did its part; storing the result or spawning the next stage broke,
+                # and asking the backend again would not fix that. The result stays on the task.
+                reason = f"submit failed: {type(exc).__name__}: {exc}"
+                logger.exception("Submitting task %s (%s) failed", task.id, task.type)
+                self.stats.failed_attempts += 1
+                self.stats.last_error = reason
+                self._fail_task(task, reason, permanent=True)
+                return
         self.stats.executed += 1
+
+    def _fail_task(self, task: Task, reason: str, *, permanent: bool = False) -> None:
+        """Fail *task*; an error in the cascade that follows must not end the whole job."""
+        try:
+            WorkQueue(self._storage).fail(task.id, self.job_id, reason=reason, permanent=permanent)
+        except Exception as exc:
+            logger.exception("Failing task %s (%s) broke", task.id, task.type)
+            self.stats.last_error = f"{type(exc).__name__}: {exc}"
 
     # -- loop --
 
@@ -460,7 +514,8 @@ class JobAutoRunner:
         try:
             while True:
                 if self._stop.is_set():
-                    self.stats.state = "stopped"
+                    if self.stats.state == "running":
+                        self.stats.state = "stopped"
                     break
                 if self._job_errored():
                     self.stats.state = "job_error"

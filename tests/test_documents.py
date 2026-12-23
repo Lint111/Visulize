@@ -2224,6 +2224,81 @@ class TestShaderCodeSection:
         text = path.read_text()
         assert "## Shader Code" not in text
 
+    def test_comment_only_hlsl_is_not_rendered(self, tmp_path):
+        """A derivation that only explains there is no shader (a flowchart) renders nothing."""
+        ctx = _make_rich_context()
+        ctx["shader_math"] = {
+            0: {
+                "graph_title": "Ship Production from Concept to Grey Box",
+                "hlsl": "// This graph traces ship production. Shader code cannot be derived.\n/* none */",
+                "functions": [],
+                "math": [],
+            },
+        }
+        knowledge = compile_knowledge_doc(ctx, tmp_path / "output").read_text()
+        skill = compile_skill_doc(ctx, tmp_path / "output").read_text()
+        assert "## Shader Code" not in knowledge
+        assert "```hlsl" not in knowledge
+        assert "shader code*" not in skill
+
+    def test_real_entry_renders_beside_empty_one(self, tmp_path):
+        """Only the section with real code appears; the empty derivation is dropped."""
+        ctx = _make_rich_context()
+        ctx["shader_math"] = {
+            0: {"graph_title": "Flowchart", "hlsl": "", "functions": [], "math": []},
+            1: {"graph_title": "Toon Ramp", "hlsl": "float t = saturate(dot(n, l));"},
+        }
+        text = compile_knowledge_doc(ctx, tmp_path / "output").read_text()
+        assert "### Toon Ramp" in text
+        assert "### Flowchart" not in text
+
+
+    def test_code_derived_from_a_non_shader_graph_is_not_rendered(self, tmp_path):
+        """Older jobs translated gameplay graphs to HLSL; export drops those by graph type."""
+        ctx = _make_rich_context()
+        ctx["node_graphs"] = {
+            0: {"graph_title": "Debug Key Trigger", "graph_type": "other",
+                "nodes": [{"id": "key", "label": "Key P"}], "mermaid": "graph LR\n  key[Key P]"},
+            1: {"graph_title": "Toon Ramp", "graph_type": "shader_editor",
+                "nodes": [{"id": "ramp", "label": "Color Ramp"}], "mermaid": "graph LR\n  ramp[Ramp]"},
+        }
+        ctx["shader_math"] = {
+            0: {"graph_title": "Debug Key Trigger", "hlsl": "struct ImpulseCommand { float3 linear; };"},
+            1: {"graph_title": "Toon Ramp", "hlsl": "float t = saturate(dot(n, l));"},
+        }
+        text = compile_knowledge_doc(ctx, tmp_path / "output").read_text()
+        assert "ImpulseCommand" not in text
+        assert "saturate(dot(n, l))" in text
+
+
+class TestIsShaderGraph:
+    def test_types(self):
+        from visulize.work.schemas import is_shader_graph
+
+        node = [{"id": "a"}]
+        assert is_shader_graph({"graph_type": "shader_editor", "nodes": node})
+        assert is_shader_graph({"graph_type": "Material_Graph", "nodes": node})
+        assert is_shader_graph({"nodes": node}), "untyped results keep the old behaviour"
+        assert not is_shader_graph({"graph_type": "flowchart", "nodes": node})
+        assert not is_shader_graph({"graph_type": "geometry_nodes", "nodes": node})
+        assert not is_shader_graph({"graph_type": "shader_editor", "nodes": []})
+        assert not is_shader_graph(None)
+
+
+class TestHasCode:
+    def test_comments_and_blank_lines_are_not_code(self):
+        from visulize.export.documents import _has_code
+
+        assert not _has_code("")
+        assert not _has_code(None)
+        assert not _has_code("// only a note\n\n/* block\n * note */")
+
+    def test_code_with_comments_is_code(self):
+        from visulize.export.documents import _has_code
+
+        assert _has_code("// sample the ramp\nfloat t = ramp.Sample(s, uv).r;")
+        assert _has_code("#define STEPS 4")
+
 
 class TestShaderMathSkillCrossRef:
     def test_skill_references_shader_code(self, tmp_path):

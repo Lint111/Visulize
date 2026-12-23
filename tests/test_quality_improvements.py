@@ -260,6 +260,21 @@ class TestEquationExport:
         text = path.read_text()
         assert "## Mathematical Formulas" not in text
 
+    def test_no_equations_section_when_every_result_is_empty(self, tmp_path):
+        """Sections whose extraction found no math must not leave an empty header behind."""
+        from tests.test_documents import _make_rich_context
+        from visulize.export.documents import compile_knowledge_doc, compile_skill_doc
+
+        context = _make_rich_context()
+        context["equations"] = {
+            0: {"equations": [], "summary": "No mathematics in this section"},
+            1: {"equations": [{"name": "blank", "latex": ""}]},
+        }
+        knowledge = compile_knowledge_doc(context, tmp_path / "output").read_text()
+        skill = compile_skill_doc(context, tmp_path / "output").read_text()
+        assert "## Mathematical Formulas" not in knowledge
+        assert "for mathematical formulas" not in skill
+
     def test_normalize_equations(self):
         from visulize.export.documents import _normalize_equations
 

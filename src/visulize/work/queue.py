@@ -17,6 +17,17 @@ from visulize.work.schemas import get_schema
 logger = logging.getLogger("visulize.queue")
 
 
+def _hand_out(task: Task, agent_model: str | None) -> None:
+    """Claim *task*, giving it the result schema its result will be validated against.
+
+    The copy stored at creation goes stale when a schema changes while tasks are queued.
+    """
+    schema = get_schema(task.type)
+    if schema is not None:
+        task.context = {**task.context, "result_schema": schema}
+    task.claim(agent_model=agent_model)
+
+
 class WorkQueue:
     def __init__(self, storage: Storage):
         self._storage = storage
@@ -152,7 +163,7 @@ class WorkQueue:
 
         # Claim all ready tasks in one save
         for t in ready:
-            t.claim(agent_model=agent_model)
+            _hand_out(t, agent_model)
         if ready:
             self._storage.save_tasks(job_id, tasks)
         return ready
@@ -161,7 +172,7 @@ class WorkQueue:
         tasks = self._storage.load_tasks(job_id)
         for t in tasks:
             if t.id == task_id:
-                t.claim(agent_model=agent_model)
+                _hand_out(t, agent_model)
                 self._storage.save_tasks(job_id, tasks)
                 return t
         raise ValueError(f"Task {task_id} not found")
@@ -175,7 +186,7 @@ class WorkQueue:
         id_set = set(task_ids)
         for t in tasks:
             if t.id in id_set:
-                t.claim(agent_model=agent_model)
+                _hand_out(t, agent_model)
                 claimed.append(t)
         self._storage.save_tasks(job_id, tasks)
         return claimed
@@ -260,6 +271,9 @@ class WorkQueue:
                         "Task %s retried (%d/%d)",
                         task_id, t.retry_count, t.max_retries,
                     )
+                else:
+                    # A task given up on can still unblock stages that wait for it.
+                    self._ensure_cascade(job_id, t)
                 return t
         raise ValueError(f"Task {task_id} not found")
 

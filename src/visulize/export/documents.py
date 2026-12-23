@@ -15,6 +15,8 @@ import shutil
 from collections import Counter
 from pathlib import Path
 
+from visulize.work.schemas import is_shader_graph
+
 logger = logging.getLogger("visulize.export.documents")
 
 
@@ -1598,14 +1600,12 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append("")
 
     # -- Mathematical Formulas ---------------------------------------------
-    equations_ctx = context.get("equations", {})
-    if equations_ctx:
+    equation_entries = _equation_entries(context)
+    if equation_entries:
         lines.append("## Mathematical Formulas")
         lines.append("")
-        for si in sorted(equations_ctx.keys()):
-            eq_data = _normalize_equations(equations_ctx[si])
-            if not eq_data["equations"]:
-                continue
+        for si in sorted(equation_entries.keys()):
+            eq_data = equation_entries[si]
             sec_title = idx_to_title.get(si, f"Section {si}")
             for eq in eq_data["equations"]:
                 lines.append(f"### {eq['name']} ({sec_title})")
@@ -1628,14 +1628,12 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
                     lines.append("")
 
     # -- Shader Code (derived from node graphs) ----------------------------
-    shader_math_ctx = context.get("shader_math", {})
-    if shader_math_ctx:
+    shader_entries = _shader_math_entries(context)
+    if shader_entries:
         lines.append("## Shader Code")
         lines.append("")
-        for si in sorted(shader_math_ctx.keys()):
-            sm = shader_math_ctx[si]
-            if not isinstance(sm, dict):
-                continue
+        for si in sorted(shader_entries.keys()):
+            sm = shader_entries[si]
             title = sm.get("graph_title", f"Section {si}")
             sec_title = idx_to_title.get(si, f"Section {si}")
             flow_desc = sm.get("data_flow_description", "")
@@ -1650,7 +1648,7 @@ def compile_knowledge_doc(context: dict, output_dir: Path) -> Path:
 
             # HLSL code block
             hlsl = sm.get("hlsl", "")
-            if hlsl:
+            if _has_code(hlsl):
                 lines.append("```hlsl")
                 lines.append(hlsl)
                 lines.append("```")
@@ -2004,6 +2002,49 @@ def _normalize_equations(result: dict) -> dict:
     }
 
 
+def _equation_entries(context: dict) -> dict:
+    """Normalized extract_equations results that hold at least one equation, by section index."""
+    entries = {}
+    for si, raw in (context.get("equations") or {}).items():
+        eq_data = _normalize_equations(raw)
+        if eq_data["equations"]:
+            entries[si] = eq_data
+    return entries
+
+
+def _has_code(text) -> bool:
+    """Whether *text* holds anything besides whitespace and // or /* */ comments."""
+    if not isinstance(text, str):
+        return False
+    stripped = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return any(line.split("//", 1)[0].strip() for line in stripped.splitlines())
+
+
+def _shader_math_entries(context: dict) -> dict:
+    """derive_shader_math results with code or math to show, by section index.
+
+    Left out: a result derived from a graph that is not a shader (a flowchart, gameplay
+    logic, a Houdini network), which older jobs translated anyway, and a result whose hlsl
+    is only a comment explaining there is no shader.
+    """
+    node_graphs = context.get("node_graphs") or {}
+    entries = {}
+    for si, sm in (context.get("shader_math") or {}).items():
+        if not isinstance(sm, dict):
+            continue
+        if si in node_graphs and not is_shader_graph(node_graphs[si]):
+            continue
+        has_functions = any(
+            isinstance(fn, dict) and _has_code(fn.get("body")) for fn in sm.get("functions") or []
+        )
+        has_math = any(
+            isinstance(m, dict) and str(m.get("latex") or "").strip() for m in sm.get("math") or []
+        )
+        if _has_code(sm.get("hlsl")) or has_functions or has_math:
+            entries[si] = sm
+    return entries
+
+
 def _extract_function_name(code: str) -> str | None:
     """Extract the primary function name from a code block."""
     m = re.search(
@@ -2264,6 +2305,8 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
     lines.append("## Evidence")
     lines.append("")
     if sections:
+        equation_entries = _equation_entries(context)
+        shader_entries = _shader_math_entries(context)
         for section in sections:
             idx = section.get("section_index", 0)
             sec_title = _strip_trailing_timestamp(_section_title(section))
@@ -2299,12 +2342,10 @@ def compile_skill_doc(context: dict, output_dir: Path) -> Path:
                 code_blocks_ctx = context.get("code_blocks", {})
                 if idx in code_blocks_ctx:
                     lines.append(f"  - *See `knowledge.md` for code examples*")
-                equations_ctx = context.get("equations", {})
-                if idx in equations_ctx:
+                if idx in equation_entries:
                     lines.append(f"  - *See `knowledge.md` for mathematical formulas*")
-                shader_math_ctx = context.get("shader_math", {})
-                if idx in shader_math_ctx:
-                    sm_title = shader_math_ctx[idx].get("graph_title", "shader code")
+                if idx in shader_entries:
+                    sm_title = shader_entries[idx].get("graph_title", "shader code")
                     lines.append(f"  - *See `knowledge.md` for {sm_title} shader code*")
                 lines.append("")
     else:

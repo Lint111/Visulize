@@ -405,6 +405,107 @@ def _handle_revert_task(
         }
 
 
+def _handle_rerun_stage(job_id: str, stage: str, storage: Storage) -> dict:
+    """Replace a finished stage and everything built on it with freshly spawned tasks.
+
+    Used after a prompt change: the old tasks go to superseded_tasks.json, the
+    stage is spawned again from its (unchanged) inputs with the current schema,
+    and downstream stages cascade from it as usual.
+    """
+    from visulize.work.scheduler import RERUNNABLE_STAGES, Scheduler, rerun_task_ids
+
+    allowed = [s.value for s in RERUNNABLE_STAGES]
+    try:
+        task_type = TaskType(stage)
+    except ValueError:
+        return {"error": f"Unknown stage '{stage}'. Rerunnable stages: {allowed}"}
+    if task_type not in RERUNNABLE_STAGES:
+        return {"error": f"Stage '{stage}' cannot be rerun. Rerunnable stages: {allowed}"}
+    if storage.load_job(job_id) is None:
+        return {"error": f"Job {job_id} not found"}
+
+    with _get_job_lock(job_id):
+        tasks = storage.load_tasks(job_id)
+        # Equations may never have been extracted at all; that is a reason to rerun them.
+        if task_type != TaskType.EXTRACT_EQUATIONS and not any(t.type == task_type for t in tasks):
+            return {"error": f"Job {job_id} has no {stage} task to rerun"}
+        replaced_ids = rerun_task_ids(tasks, task_type)
+        replaced = [t for t in tasks if t.id in replaced_ids]
+        busy = [t.id for t in replaced if t.status == TaskStatus.CLAIMED]
+        if busy:
+            return {"error": f"Tasks still claimed, stop the runner first: {busy}"}
+        storage.save_tasks(job_id, [t for t in tasks if t.id not in replaced_ids])
+        queue = WorkQueue(storage)
+        scheduler = Scheduler(queue, storage)
+        queue.set_scheduler(scheduler)
+        spawned = scheduler.respawn_stage(job_id, task_type)
+        if not spawned:
+            storage.save_tasks(job_id, tasks)
+            return {
+                "error": (
+                    f"No new {stage} task could be spawned, so nothing was changed: its inputs "
+                    "are incomplete, or this job takes another path (e.g. per-section "
+                    "operations instead of extract_operations)."
+                )
+            }
+        storage.archive_tasks(job_id, replaced, reason=f"rerun_stage {stage}")
+
+    return {
+        "job_id": job_id,
+        "stage": stage,
+        "replaced": [{"id": t.id, "type": t.type.value} for t in replaced],
+        "spawned": [{"id": t.id, "type": t.type.value} for t in spawned],
+    }
+
+
+def _handle_repair_keyframes(job_id: str, storage: Storage) -> dict:
+    """Extract missing keyframes again and redo everything built on those sections.
+
+    For jobs whose sections have empty keyframe folders. Each repaired section
+    gets a new analyze_frames task; its frame-built tasks and every job-wide
+    stage are replaced (kept in superseded_tasks.json) and cascade again.
+    """
+    from visulize.pipeline.runner import reextract_missing_keyframes
+    from visulize.work.scheduler import Scheduler, frame_rerun_task_ids
+
+    if storage.load_job(job_id) is None:
+        return {"error": f"Job {job_id} not found"}
+    runner = _auto_runners.get(job_id)
+    if runner is not None and runner.running:
+        return {"error": f"Job {job_id} has a running executor, stop it first"}
+    if _registry.is_pipeline_active(job_id):
+        return {"error": f"Job {job_id} is still in its download/extract pipeline"}
+
+    frames = reextract_missing_keyframes(job_id, storage)
+    if not frames:
+        return {"job_id": job_id, "repaired_sections": [], "note": "No section was missing keyframes."}
+
+    with _get_job_lock(job_id):
+        tasks = storage.load_tasks(job_id)
+        replaced_ids = frame_rerun_task_ids(tasks, frames.keys())
+        replaced = [t for t in tasks if t.id in replaced_ids]
+        busy = [t.id for t in replaced if t.status == TaskStatus.CLAIMED]
+        if busy:
+            return {"error": f"Tasks still claimed, stop the runner first: {busy}"}
+        storage.save_tasks(job_id, [t for t in tasks if t.id not in replaced_ids])
+        queue = WorkQueue(storage)
+        scheduler = Scheduler(queue, storage)
+        queue.set_scheduler(scheduler)
+        spawned = scheduler.respawn_visual_sections(job_id, frames)
+        if not spawned:
+            storage.save_tasks(job_id, tasks)
+            return {"error": "No analyze_frames task could be spawned, so nothing was changed."}
+        storage.archive_tasks(job_id, replaced, reason="repair_keyframes")
+
+    return {
+        "job_id": job_id,
+        "repaired_sections": sorted(frames),
+        "frames": sum(len(v) for v in frames.values()),
+        "replaced": len(replaced),
+        "spawned": [{"id": t.id, "type": t.type.value, "section_index": t.section_index} for t in spawned],
+    }
+
+
 def _handle_release_task(
     task_id: str, job_id: str, storage: Storage,
     permanent: bool = False, reason: str = "",
@@ -559,18 +660,12 @@ def _handle_export_artifacts(job_id: str, storage: Storage) -> dict:
                 for t in code_block_tasks
             }
 
-        # Inject equations from completed extract_equations tasks
-        equation_tasks = [
-            t for t in tasks
-            if t.type == TaskType.EXTRACT_EQUATIONS
-            and t.status == TaskStatus.COMPLETED
-            and t.result
-        ]
-        if equation_tasks:
-            ctx["equations"] = {
-                t.section_index: t.result
-                for t in equation_tasks
-            }
+        # Inject equations from completed extract_equations tasks (on-screen and
+        # transcript extractions of a section merged into one entry)
+        from visulize.work.scheduler import equations_by_section
+        equations = equations_by_section(tasks)
+        if equations:
+            ctx["equations"] = equations
 
         # Inject shader math from completed derive_shader_math tasks
         shader_math_tasks = [
@@ -829,6 +924,74 @@ async def run_job(
     return _handle_start_auto_runner(
         job_id, _get_storage(), executor, model or None, concurrency, timeout_seconds,
     )
+
+
+@mcp.tool()
+async def rerun_stage(
+    job_id: str,
+    stage: str,
+    executor: str = "",
+    model: str = "",
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict:
+    """Regenerate one stage of a finished job, and every stage built on it.
+
+    Use after a prompt or schema change. Rerunnable stages: extract_equations
+    (on-screen and transcript, for every section), extract_knowledge,
+    extract_operations, consolidate_operations, compile_documents. The replaced
+    tasks are kept in superseded_tasks.json. Downstream stages cascade from the
+    new task, and the job's artifacts are re-exported when it completes.
+
+    Args:
+        job_id: Job to update.
+        stage: Stage to rerun (see above).
+        executor: "claude" or "codex" to run the new tasks now; empty leaves them
+            for an agent or a later run_job.
+        model: Model override for the executor.
+        timeout_seconds: Per-task CLI timeout for the executor.
+    """
+    if executor and executor not in BACKEND_NAMES:
+        return {"error": f"Unknown executor {executor!r}. Available: {', '.join(BACKEND_NAMES)}"}
+    storage = _get_storage()
+    result = _handle_rerun_stage(job_id, stage, storage)
+    if executor and "error" not in result:
+        result["auto_execute"] = _handle_start_auto_runner(
+            job_id, storage, executor, model or None, None, timeout_seconds,
+        )
+    return result
+
+
+@mcp.tool()
+async def repair_keyframes(
+    job_id: str,
+    executor: str = "",
+    model: str = "",
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict:
+    """Re-extract keyframes for sections that have none, and redo their analysis.
+
+    For jobs whose sections have empty keyframe folders (chunked downloads made
+    before the chunk-offset fix). Each such section gets new frames and a new
+    analyze_frames task; its annotations, equations and operations and every
+    job-wide stage are regenerated. Replaced tasks are kept in
+    superseded_tasks.json, and the artifacts are re-exported on completion.
+
+    Args:
+        job_id: Job to repair.
+        executor: "claude" or "codex" to run the new tasks now; empty leaves them
+            for an agent or a later run_job.
+        model: Model override for the executor.
+        timeout_seconds: Per-task CLI timeout for the executor.
+    """
+    if executor and executor not in BACKEND_NAMES:
+        return {"error": f"Unknown executor {executor!r}. Available: {', '.join(BACKEND_NAMES)}"}
+    storage = _get_storage()
+    result = await asyncio.to_thread(_handle_repair_keyframes, job_id, storage)
+    if executor and "error" not in result and result.get("repaired_sections"):
+        result["auto_execute"] = _handle_start_auto_runner(
+            job_id, storage, executor, model or None, None, timeout_seconds,
+        )
+    return result
 
 
 @mcp.tool()

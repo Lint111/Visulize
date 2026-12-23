@@ -2376,12 +2376,43 @@ class TestDeriveShaderMath:
         )
         queue.claim(ng.id, job.id)
         queue.submit_result(ng.id, job.id, result={
-            "graph_title": "Test", "nodes": [], "connections": [], "data_flow_description": "test",
+            "graph_title": "Test", "nodes": [{"id": "a", "label": "A", "type": "math", "parameters": {}}],
+            "connections": [], "data_flow_description": "test",
         })
         tasks = store.load_tasks(job.id)
         dsm = [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
         assert len(dsm) == 1
         assert dsm[0].agent_model == "sonnet"
+
+    @pytest.mark.parametrize("graph_type", ["flowchart", "geometry_nodes", "blueprint", "other"])
+    def test_not_spawned_for_graphs_that_compute_no_shader(self, tmp_path, graph_type):
+        """Flowcharts, Houdini/PCG networks and geometry nodes have no HLSL to derive."""
+        store, job, queue, scheduler = self._setup(tmp_path)
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [], "section_index": 0, "transcript": "", "section_topic": ""},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Ship Production from Concept to Grey Box", "graph_type": graph_type,
+            "nodes": [{"id": "concept", "label": "Concept", "type": "other", "parameters": {}}],
+            "connections": [], "data_flow_description": "Production stages",
+        })
+        tasks = store.load_tasks(job.id)
+        assert not [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
+
+    def test_not_spawned_without_nodes(self, tmp_path):
+        store, job, queue, scheduler = self._setup(tmp_path)
+        ng = queue.create_task(
+            job.id, TaskType.ANALYZE_NODE_GRAPH, section_index=0,
+            context={"flagged_frames": [], "section_index": 0, "transcript": "", "section_topic": ""},
+        )
+        queue.claim(ng.id, job.id)
+        queue.submit_result(ng.id, job.id, result={
+            "graph_title": "Unreadable", "graph_type": "shader_editor", "nodes": [], "connections": [],
+        })
+        tasks = store.load_tasks(job.id)
+        assert not [t for t in tasks if t.type == TaskType.DERIVE_SHADER_MATH]
 
     def test_fast_preset_skips_shader_math(self, tmp_path):
         from visulize.config import resolve_options

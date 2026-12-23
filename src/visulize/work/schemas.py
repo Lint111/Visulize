@@ -44,7 +44,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "If no code visible, set contains_code_block=false and leave language/context as null. "
             "EQUATION DETECTION: For each frame, set contains_equation=true if it shows "
             "a mathematical formula, equation, or derivation (handwritten, typeset, or "
-            "slide content). Set equation_topic to describe what the equation represents. "
+            "slide content). Diagrams, charts and numbers in a UI are not equations. "
+            "Set equation_topic to describe what the equation represents. "
             "If no equation visible, set contains_equation=false and leave topic as null. "
             "FRAME SELECTION: You receive up to 10 candidate frames. Evaluate each for: "
             "(a) visual uniqueness — does it show something different from other frames? "
@@ -120,11 +121,15 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Avoid parentheses () inside square bracket labels — use <br/> instead. "
             "- Keep node IDs short alphanumeric with underscores: mix_rgb, noise_tex. "
             "- Be accurate to what is VISIBLE — do not invent nodes or connections. "
+            "GRAPH TYPE: use shader_editor or material_graph ONLY for graphs that compute "
+            "surface/pixel/vertex values (Blender shader editor, UE material editor, Substance "
+            "Designer). Use flowchart for process, pipeline, approval, state or hierarchy diagrams "
+            "(boxes and arrows that describe steps or structure rather than computation). "
             "FIGURES: If you used crop_frame or composite_frame to create visual figures, "
             "list them in generated_figures with captions explaining what each shows."
         ),
         "graph_title": "Descriptive title for the node graph",
-        "graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|other",
+        "graph_type": "geometry_nodes|shader_editor|blueprint|material_graph|flowchart|other",
         "software": "Software name",
         "mermaid": "```mermaid\ngraph LR\n  A[Node A] -->|output| B[Node B]\n```",
         "nodes": [
@@ -175,7 +180,11 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "- Express the core math concept, not every line of code. "
             "- Use \\mathbf{} for vectors, plain italic for scalars. "
             "- Include a variables table mapping symbols to meanings. "
-            "- Focus on the key insight (e.g., UV distortion is uv' = uv + N_rg * k)."
+            "- Focus on the key insight (e.g., UV distortion is uv' = uv + N_rg * k). "
+            "NOTHING TO DERIVE: if the nodes do not compute values a shader could evaluate "
+            "(a process flowchart, a hierarchy, gameplay logic), return hlsl as an empty string "
+            "and functions and math as empty lists. Never write placeholder code, and never put "
+            "an explanation of why there is no code inside the hlsl field."
         ),
         "graph_title": "Title carried from source node graph",
         "hlsl": "// Complete HLSL implementation of the node graph\nfloat2 offset = normalMap.Sample(s, worldUV).rg * intensity;",
@@ -242,8 +251,12 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "For handwritten equations, transcribe carefully. "
             "Use display math style (suitable for $$ delimiters). "
             "TEXT SOURCE: When 'transcript' is provided and 'flagged_frames' is empty, "
-            "extract ALL mathematical content from the text — equations, inequalities, "
-            "recurrences, complexity bounds, algorithm pseudocode, and formal definitions."
+            "extract the mathematics the speaker actually states — equations, inequalities, "
+            "recurrences, complexity bounds, algorithm pseudocode, and formal definitions. "
+            "ONLY REAL MATH: record an equation only when the frame or speaker gives one. "
+            "Do not turn prose into notation: schedules, durations, counts, lists of options, "
+            "workflows and qualitative relationships are not equations, even if they mention "
+            "numbers. An empty equations list is a correct answer when the section has no math."
         ),
         "equations": [
             {
@@ -268,7 +281,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "equations, formulas, algorithms, or pseudocode. Set contains_equations=true "
             "if ANY of the following appear: inline/display math notation, variable "
             "definitions with formulas, algorithm steps, complexity analysis, or "
-            "mathematical derivations. Set equation_topics to a short list of what "
+            "mathematical derivations. Step-by-step workflows, production schedules, "
+            "and numbers quoted as facts (sizes, durations, counts) are not math. Set equation_topics to a short list of what "
             "the math covers (e.g. ['L-system growth function', 'branch angle distribution']). "
             "If no math content, set contains_equations=false and equation_topics=[]."
         ),
@@ -418,7 +432,18 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "For each skill, write a 'how_to' field: 2-3 sentences explaining concrete "
             "implementation steps. Include specific function signatures, data structures, "
             "or parameter values from the video. Do NOT repeat the description — how_to "
-            "should answer 'how do I build this?' while description answers 'what is this?'."
+            "should answer 'how do I build this?' while description answers 'what is this?'. "
+            "GROUNDING: Everything must come from the video. Never invent example projects, "
+            "names, numbers, or settings. When the video is a talk or discussion rather than a "
+            "tool walkthrough, write how_to as the method in words, with no made-up values. "
+            "NAMED EXAMPLES: Keep the video's own named examples (real objects, works, products, "
+            "people, case studies) in principle evidence and in design-pattern 'example' fields, "
+            "stated with the specific detail that makes the point, e.g. 'Strv 103: low-profile "
+            "requirement plus weak gun stabilisation led to a turretless hull'. Prefer the "
+            "video's example over a generic one. "
+            "APPLICATIONS: 'generalized_applications' are uses within the video's subject area "
+            "and the crafts a practitioner of it would apply the principle to. Do not list "
+            "unrelated industries or business processes."
         ),
         "skill": {
             "skill_name": "Name of the primary skill taught",
@@ -481,11 +506,18 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "you MUST disambiguate bindings with array indexing. Example: if op_006 appears "
             "3 times in steps, use 'op_006[0].param', 'op_006[1].param', 'op_006[2].param'. "
             "Each invocation MUST have its own complete set of bindings. "
+            "GROUNDING (overrides every other rule here): Extract only operations the video "
+            "demonstrates on screen or instructs the viewer to perform. Never invent entities, "
+            "example projects, names, dimensions, or settings. A talk, lecture, or discussion "
+            "that teaches ideas without tool actions has NO operations: return empty "
+            "'operations' and 'sequences' lists and describe the subject in 'domain'. "
+            "Principles and advice are not operations. "
             "COMPLETENESS: Every defined operation MUST appear in at least one sequence. "
             "If an operation is not used by any sequence, either add it to a sequence or remove it. "
-            "Every binding value MUST be a concrete value matching the parameter's declared type "
-            "(number for number params, string for string params). NEVER use descriptive phrases "
-            "like 'arbitrary angle' as binding values — use a representative concrete value instead. "
+            "Every binding value MUST match the parameter's declared type (number for number "
+            "params, string for string params) and MUST be a value stated or shown in the video. "
+            "When the video gives no value for a parameter, leave that binding out. NEVER use "
+            "descriptive phrases like 'arbitrary angle' and never fill in a made-up value. "
             "For each operation, ALSO provide an 'abstract' sub-object with a domain-agnostic "
             "name, description, generic category, and generic parameter descriptions. The abstract "
             "should describe what this operation does in terms applicable to ANY tool in the same "
@@ -496,8 +528,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Use CONSISTENT abstract category names across all domains: "
             "'entity_management' (not 'entity_manipulation'), 'parameter_configuration' (not "
             "'parameter_adjustment'), 'mesh_construction' (not 'mesh_topology_editing'). "
-            "COMPLETENESS HEURISTIC: For a video with N sections, expect at least N/3 unique operations. "
-            "If your count is significantly lower, break compound operations into atomic components."
+            "ATOMICITY: Split compound actions into atomic operations, but do not pad the list: "
+            "the count reflects what the video shows, and zero is correct for a talk."
         ),
         "domain": "Software name and version",
         "abstract_categories": [
@@ -598,20 +630,31 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "Merge the per-section operation extractions into a single unified manifest. "
             "DEDUPLICATION: Many sections will define the same operation (e.g., 'add_node') — "
             "merge duplicates by matching on name+category, keeping the most complete parameter set. "
-            "Assign final sequential IDs (op_001, op_002, ...). "
+            "Assign final sequential IDs (op_001, op_002, ...). In each operation's 'merged_from', "
+            "list the 'pre_merged_operations' ids it replaces. Keep the pre-merged parameter "
+            "names where you can: steps keep their original bindings. When merged operations "
+            "name the same parameter differently, or you rename one, map every old name to its "
+            "final name in 'parameter_renames'. Mark a parameter required only when every merged "
+            "operation has it. "
             "SEQUENCES: Build cross-section sequences that implement each skill from the skill tree. "
-            "Map section-local steps to the unified operation IDs. Add parameter bindings. "
+            "'section_operations' gives each section's operation order (pre-merged ids). For each "
+            "sequence, list in 'from_sections' the sections whose steps make it up, in order, and "
+            "in 'operations' the final operation ids that belong to this sequence's technique. "
+            "Do NOT write steps: the server copies the listed sections' steps of those operations "
+            "into the sequence with their original bindings, mapped to your operation ids through "
+            "'merged_from'. A section often covers several techniques, so list only the operations "
+            "that implement this sequence's skill; a section's other operations go in the "
+            "sequences for their own skills. "
+            "Put every section that has operations into at least one sequence. "
             "ABSTRACTS: For each operation and sequence, add domain-agnostic abstractions. "
             "Use consistent abstract categories: 'entity_management', 'parameter_configuration', "
             "'mesh_construction', 'graph_editing', etc. "
             "FILTERING: Remove meta-operations that are not domain-specific: undo, redo, viewport "
             "navigation, reference browsing, visual inspection, file save/open. These are UI mechanics, "
             "not reproducible operations. "
+            "Filtered operations are simply left out of 'operations'; their steps are dropped. "
             "MERGE HINTS: The 'operation_clusters' field groups operations with similar names — use these "
             "as merge hints. Confirm or reject each cluster. "
-            "BINDING FORMAT: Each step in a sequence MUST be an inline object with its own bindings: "
-            "{'op': 'op_001', 'bindings': {'param': 'value'}, 'note': 'description'}. "
-            "This eliminates ambiguity when the same operation appears multiple times. "
             "COMPLETENESS: Preserve ALL domain-specific operations, even from low-frequency sections. "
             "Operations appearing in only 1-2 sections are still valid if they represent real tool actions."
         ),
@@ -643,6 +686,8 @@ RESULT_SCHEMAS: dict[str, dict] = {
                     }
                 },
                 "description": "What this operation does",
+                "merged_from": ["op_003", "op_017"],
+                "parameter_renames": {"old_param_name": "param_name"},
                 "ui_path": "Menu > Submenu > Action (if applicable)",
                 "abstract": {
                     "name": "domain_agnostic_operation_name",
@@ -659,10 +704,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
                 "name": "Sequence name matching a skill tree entry",
                 "skill_ref": "s1",
                 "from_sections": [0, 1],
-                "steps": [
-                    {"op": "op_001", "bindings": {"param_name": "concrete_value"}, "note": "What this step does"},
-                    {"op": "op_002", "bindings": {"param_name": "concrete_value"}, "note": "What this step does"},
-                ],
+                "operations": ["op_001", "op_004"],
                 "abstract": {
                     "name": "Domain-agnostic workflow name",
                     "description": "What this workflow achieves in any similar tool",
@@ -736,7 +778,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "important finding in this variant. This will be used as image caption text."
         ),
         "headline": "Max 15-word caption summarizing the key finding in this variant",
-        "importance": "1-5 integer rating of this variant's analytical value",
+        "importance": 3,  # a real number: the executor derives the JSON type from it
         "importance_rationale": "One sentence explaining the rating",
         "findings": {
             "readable_text": ["Exact text/values visible in the variant"],
@@ -762,7 +804,7 @@ RESULT_SCHEMAS: dict[str, dict] = {
             "(processing step), 'technique' (method/approach), 'workflow' (multi-step process), "
             "'principle' (abstract concept). Return the consolidated index."
         ),
-        "auto_matched_index": "dict — the heuristic-matched topic index entries",
+        "auto_matched_index": {"_note": "the heuristic-matched topic index entries"},
         "unmatched_techniques": ["technique strings that created brand-new topics"],
         "all_sections": [
             {
@@ -917,6 +959,24 @@ RESULT_SCHEMAS: dict[str, dict] = {
         },
     },
 }
+
+
+# analyze_node_graph graph types whose nodes compute values a shader can evaluate. Every
+# other type (geometry nodes, Houdini SOPs, PCG/blueprint logic, flowcharts, hierarchies)
+# has no HLSL to derive.
+SHADER_GRAPH_TYPES = frozenset({"shader_editor", "material_graph"})
+
+
+def is_shader_graph(node_graph: dict) -> bool:
+    """Whether an analyze_node_graph result is something derive_shader_math can translate.
+
+    A result without graph_type predates the field being reliable and is treated as a shader
+    graph, as it always was; a graph with no nodes has nothing to translate.
+    """
+    if not isinstance(node_graph, dict) or not node_graph.get("nodes"):
+        return False
+    graph_type = str(node_graph.get("graph_type") or "").strip().lower()
+    return not graph_type or graph_type in SHADER_GRAPH_TYPES
 
 
 def get_schema(task_type: str) -> dict | None:

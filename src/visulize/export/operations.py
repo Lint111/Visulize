@@ -128,6 +128,9 @@ def compile_operations(context: dict, output_dir: Path) -> Path:
                 op_ref = parts[0].split("[")[0]
                 bound_params.setdefault(op_ref, set()).add(parts[1])
 
+        # Bound params are pooled per operation across the sequence, so each
+        # (operation, parameter) gap is reported once, in one line per sequence.
+        missing: list[str] = []
         for step in seq.get("steps", []):
             step_id = step.get("op") if isinstance(step, dict) else step
             op = op_by_id.get(step_id)
@@ -139,13 +142,15 @@ def compile_operations(context: dict, output_dir: Path) -> Path:
             for param_name, param_def in params.items():
                 if not isinstance(param_def, dict):
                     continue
-                if param_def.get("required") and param_name not in bound_params.get(step_id, set()):
-                    logger.warning(
-                        "Sequence %r step %r missing required binding for parameter %r",
-                        seq.get("name", "?"),
-                        step_id,
-                        param_name,
-                    )
+                gap = f"{step_id}.{param_name}"
+                if (param_def.get("required") and param_name not in bound_params.get(step_id, set())
+                        and gap not in missing):
+                    missing.append(gap)
+        if missing:
+            logger.warning(
+                "Sequence %r has no binding for %d required parameters: %s",
+                seq.get("name", "?"), len(missing), ", ".join(missing),
+            )
 
     # Remove dead operations (defined but never referenced by any sequence)
     dead_ops = op_ids - referenced_ops
